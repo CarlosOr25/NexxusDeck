@@ -24,6 +24,7 @@ interface DeckDetailViewProps {
   onBack: () => void;
   onRefreshDeck: () => Promise<void>;
   onGeneratePrompts: (cardIds?: string[]) => Promise<void>;
+  onRenderCards: (cardIds?: string[]) => Promise<void>;
   onOpenCardDetail: (card: Card) => void;
 }
 
@@ -32,13 +33,15 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
   onBack,
   onRefreshDeck,
   onGeneratePrompts,
+  onRenderCards,
   onOpenCardDetail,
 }) => {
   const [selectedCardIds, setSelectedCardIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeFilter, setActiveFilter] = useState<'ALL' | 'CREATURE' | 'BASIC_LAND' | 'SPELL' | 'DFC_TOKEN' | 'PENDING' | 'PROMPTED'>('ALL');
+  const [activeFilter, setActiveFilter] = useState<'ALL' | 'CREATURE' | 'BASIC_LAND' | 'SPELL' | 'DFC_TOKEN' | 'PENDING' | 'PROMPTED' | 'GENERATED'>('ALL');
   const [isProcessing, setIsProcessing] = useState(false);
-  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [isRendering, setIsRendering] = useState(false);
+  const [activeCardId, setActiveCardId] = useState<string | null>(null);
 
   const cards = deck.cards ?? [];
 
@@ -58,7 +61,8 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
     if (activeFilter === 'SPELL') return card.cardType === 'SPELL' || card.cardType === 'ARTIFACT' || card.cardType === 'ENCHANTMENT';
     if (activeFilter === 'DFC_TOKEN') return card.isDfc || card.isToken;
     if (activeFilter === 'PENDING') return card.status === 'PENDING';
-    if (activeFilter === 'PROMPTED') return card.status === 'VLM_PROMPTED' || card.status === 'GENERATED' || card.status === 'APPROVED';
+    if (activeFilter === 'PROMPTED') return card.status === 'VLM_PROMPTED';
+    if (activeFilter === 'GENERATED') return card.status === 'GENERATED' || card.status === 'APPROVED';
 
     return true;
   });
@@ -95,6 +99,20 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
       alert((err as Error).message || 'Error durante la generación de prompts');
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  // Trigger Forge SD Render for all or selected
+  const handleTriggerRender = async (specificIds?: string[]) => {
+    setIsRendering(true);
+    try {
+      await onRenderCards(specificIds);
+      await onRefreshDeck();
+      setSelectedCardIds(new Set());
+    } catch (err: unknown) {
+      alert((err as Error).message || 'Error durante el renderizado en Forge');
+    } finally {
+      setIsRendering(false);
     }
   };
 
@@ -146,22 +164,22 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
             <div style={{ display: 'flex', gap: 10 }}>
               <button
                 onClick={() => handleTriggerPrompts()}
-                disabled={isProcessing || pendingCount === 0}
+                disabled={isProcessing || isRendering || pendingCount === 0}
                 className="btn btn-primary"
                 style={{ padding: '12px 20px' }}
               >
                 <Zap size={18} />
-                <span>{isProcessing ? 'Procesando Gemini...' : `Generar Todos los Prompts (${pendingCount})`}</span>
+                <span>{isProcessing ? 'Procesando Gemini...' : `1. Generar Prompts (${pendingCount})`}</span>
               </button>
 
               <button
-                disabled={promptedCount === 0 && generatedCount === 0}
+                onClick={() => handleTriggerRender()}
+                disabled={isRendering || isProcessing}
                 className="btn btn-cyan"
                 style={{ padding: '12px 20px' }}
-                onClick={() => alert('Fase 4: La cola de renderizado en Forge SD se conectará a continuación.')}
               >
                 <Sparkles size={18} />
-                <span>Renderizar en Forge ({promptedCount + generatedCount})</span>
+                <span>{isRendering ? 'Renderizando en GPU Forge...' : `2. Renderizar Mazo en Forge`}</span>
               </button>
             </div>
 
@@ -243,6 +261,7 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
             { key: 'DFC_TOKEN', label: 'DFC & Tokens' },
             { key: 'PENDING', label: 'Solo Pendientes' },
             { key: 'PROMPTED', label: 'Con Prompt Danbooru' },
+            { key: 'GENERATED', label: 'Renderizadas en Forge' },
           ].map((f) => (
             <button
               key={f.key}
@@ -278,6 +297,11 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
             ? card.generations[card.generations.length - 1]
             : null;
 
+          const hasRenderedImage = latestGen?.imagePath;
+          const displayImageUrl = hasRenderedImage
+            ? latestGen.imagePath
+            : card.artCropUrl;
+
           return (
             <div
               key={card.id}
@@ -285,7 +309,7 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
               className={`card-tile ${isSelected ? 'is-selected' : ''}`}
               style={{ cursor: 'pointer' }}
             >
-              {/* Art Crop Image Container */}
+              {/* Image Container */}
               <div style={{
                 position: 'relative',
                 width: '100%',
@@ -293,9 +317,9 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
                 background: '#0a0e17',
                 overflow: 'hidden',
               }}>
-                {card.artCropUrl ? (
+                {displayImageUrl ? (
                   <img
-                    src={card.artCropUrl}
+                    src={displayImageUrl}
                     alt={card.name}
                     loading="lazy"
                     style={{
@@ -307,7 +331,25 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
                   />
                 ) : (
                   <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-dim)', fontSize: '0.8rem' }}>
-                    Sin imagen Scryfall
+                    Sin imagen
+                  </div>
+                )}
+
+                {/* Rendered Badge if image exists */}
+                {hasRenderedImage && (
+                  <div style={{
+                    position: 'absolute',
+                    bottom: 6,
+                    right: 8,
+                    background: 'rgba(16, 185, 129, 0.85)',
+                    backdropFilter: 'blur(4px)',
+                    color: '#fff',
+                    padding: '2px 6px',
+                    borderRadius: 'var(--radius-sm)',
+                    fontSize: '0.68rem',
+                    fontWeight: 700,
+                  }}>
+                    🎨 Forge Render
                   </div>
                 )}
 
@@ -404,7 +446,7 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
                   </div>
                 </div>
 
-                {/* Footer status & single card action */}
+                {/* Footer status & single card actions */}
                 <div style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -416,18 +458,33 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
                     {card.status.replace('_', ' ')}
                   </span>
 
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleTriggerPrompts([card.id]);
-                    }}
-                    title="Generar prompt solo para esta carta con Gemini"
-                    className="btn btn-secondary btn-sm"
-                    style={{ padding: '4px 8px', fontSize: '0.72rem' }}
-                  >
-                    <Zap size={12} color="var(--accent-primary)" />
-                    <span>Gemini</span>
-                  </button>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTriggerPrompts([card.id]);
+                      }}
+                      title="Generar prompt con Gemini"
+                      className="btn btn-secondary btn-sm"
+                      style={{ padding: '4px 8px', fontSize: '0.72rem' }}
+                    >
+                      <Zap size={12} color="var(--accent-primary)" />
+                      <span>Gemini</span>
+                    </button>
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTriggerRender([card.id]);
+                      }}
+                      title="Renderizar arte en Forge SD"
+                      className="btn btn-cyan btn-sm"
+                      style={{ padding: '4px 8px', fontSize: '0.72rem' }}
+                    >
+                      <Sparkles size={12} />
+                      <span>Forge</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -462,22 +519,23 @@ export const DeckDetailView: React.FC<DeckDetailViewProps> = ({
             {/* Generate Prompts for Selection */}
             <button
               onClick={() => handleTriggerPrompts(Array.from(selectedCardIds))}
-              disabled={isProcessing}
+              disabled={isProcessing || isRendering}
               className="btn btn-primary btn-sm"
               style={{ padding: '8px 16px' }}
             >
               <Zap size={15} />
-              <span>Generar Prompts ({selectedCardIds.size})</span>
+              <span>{isProcessing ? 'Gemini...' : `1. Generar Prompts (${selectedCardIds.size})`}</span>
             </button>
 
             {/* Render in Forge for Selection */}
             <button
-              onClick={() => alert(`Fase 4: Renderizando ${selectedCardIds.size} cartas en Forge SD.`)}
+              onClick={() => handleTriggerRender(Array.from(selectedCardIds))}
+              disabled={isRendering || isProcessing}
               className="btn btn-cyan btn-sm"
               style={{ padding: '8px 16px' }}
             >
               <Sparkles size={15} />
-              <span>Renderizar en Forge ({selectedCardIds.size})</span>
+              <span>{isRendering ? 'Renderizando...' : `2. Renderizar en Forge (${selectedCardIds.size})`}</span>
             </button>
 
             {/* Clear Selection */}

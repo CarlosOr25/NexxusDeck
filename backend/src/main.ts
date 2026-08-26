@@ -17,9 +17,14 @@ async function bootstrap(): Promise<void> {
 
   // ── CORS ───────────────────────────────────────────────────────────────
   app.enableCors({
-    origin: process.env.FRONTEND_URL ?? 'http://localhost:3001',
+    origin: true,
+    credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
   });
+
+  // ── Serve Storage Files Statically ───────────────────────────────────────
+  const storageDir = require('path').join(process.cwd(), '..', 'storage');
+  app.use('/storage', require('express').static(storageDir));
 
   // ── Global Prefix ──────────────────────────────────────────────────────
   app.setGlobalPrefix('api/v1');

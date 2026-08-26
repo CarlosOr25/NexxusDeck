@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { DatabaseModule } from './database/database.module';
 import { DecksModule } from './modules/decks/decks.module';
+import { ForgeModule } from './modules/forge/forge.module';
 
 @Module({
   imports: [
@@ -14,8 +15,7 @@ import { DecksModule } from './modules/decks/decks.module';
     DatabaseModule,
     // ── Feature Modules ─────────────────────────────────────────────────
     DecksModule,
-    // VlmModule,   ← Fase 3
-    // ForgeModule, ← Fase 4
+    ForgeModule,
     // ExportModule,← Fase 5
   ],
 })

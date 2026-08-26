@@ -12,6 +12,7 @@ import {
 import { DecksService } from './decks.service';
 import { CreateDeckDto } from './dto/create-deck.dto';
 import { GeneratePromptsDto } from './dto/generate-prompts.dto';
+import { RenderCardsDto } from './dto/render-cards.dto';
 
 @Controller('decks')
 export class DecksController {
@@ -59,6 +60,20 @@ export class DecksController {
     @Body() dto?: GeneratePromptsDto,
   ) {
     return this.decksService.generatePrompts(id, dto?.cardIds);
+  }
+
+  /**
+   * POST /api/v1/decks/:id/render
+   * Envía cartas a la cola de renderizado de Forge SD (txt2img).
+   * Acepta body opcional: { "cardIds": ["uuid1", "uuid2"] }
+   */
+  @Post(':id/render')
+  @HttpCode(HttpStatus.OK)
+  renderCards(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto?: RenderCardsDto,
+  ) {
+    return this.decksService.renderCards(id, dto?.cardIds);
   }
 
   /**

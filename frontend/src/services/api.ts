@@ -55,18 +55,30 @@ export const api = {
     return res.json();
   },
 
+  // ── Forge SD Rendering ────────────────────────────────────────────────
+  async renderCards(deckId: string, cardIds?: string[]): Promise<{
+    message: string;
+    rendered: number;
+    failed: number;
+  }> {
+    const res = await fetch(`${API_BASE}/decks/${deckId}/render`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cardIds && cardIds.length > 0 ? { cardIds } : {}),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Error al renderizar en Forge SD');
+    }
+    return res.json();
+  },
+
   // ── Forge Local Health ─────────────────────────────────────────────────
-  async checkForgeStatus(): Promise<{ online: boolean; models?: string[] }> {
+  async checkForgeStatus(): Promise<{ online: boolean; apiEnabled?: boolean; models?: string[]; message?: string }> {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
-      const res = await fetch('http://127.0.0.1:7860/sdapi/v1/sd-models', {
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      const res = await fetch(`${API_BASE}/forge/health`);
       if (res.ok) {
-        const data = await res.json();
-        return { online: true, models: data.map((m: { title: string }) => m.title) };
+        return res.json();
       }
       return { online: false };
     } catch {

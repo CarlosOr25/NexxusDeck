@@ -15,13 +15,17 @@ export const Navbar: React.FC<NavbarProps> = ({
   onNavigateHome,
   onOpenNewDeckModal,
 }) => {
-  const [forgeOnline, setForgeOnline] = useState<boolean | null>(null);
+  const [forgeStatus, setForgeStatus] = useState<{
+    online: boolean;
+    apiEnabled?: boolean;
+    message?: string;
+  } | null>(null);
   const [checkingForge, setCheckingForge] = useState(false);
 
   const checkForge = async () => {
     setCheckingForge(true);
     const res = await api.checkForgeStatus();
-    setForgeOnline(res.online);
+    setForgeStatus(res);
     setCheckingForge(false);
   };
 
@@ -122,18 +126,38 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* Forge SD Status Badge */}
           <div
             onClick={checkForge}
-            title={forgeOnline ? 'Forge SD conectado en 127.0.0.1:7860' : 'Forge SD desconectado. Inicia Forge con --api en el puerto 7860'}
+            title={
+              forgeStatus?.apiEnabled
+                ? 'Forge SD conectado y listo con API activa'
+                : forgeStatus?.online
+                ? 'Forge está abierto pero sin el argumento --api. Reinicia Forge con: ./webui.sh --api'
+                : 'Forge SD desconectado. Inicia Forge en 127.0.0.1:7860 con --api'
+            }
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: 6,
               padding: '6px 12px',
-              background: forgeOnline ? 'rgba(16, 185, 129, 0.12)' : 'rgba(244, 63, 94, 0.12)',
-              border: `1px solid ${forgeOnline ? 'rgba(16, 185, 129, 0.3)' : 'rgba(244, 63, 94, 0.3)'}`,
+              background: forgeStatus?.apiEnabled
+                ? 'rgba(16, 185, 129, 0.12)'
+                : forgeStatus?.online
+                ? 'rgba(245, 158, 11, 0.15)'
+                : 'rgba(244, 63, 94, 0.12)',
+              border: `1px solid ${
+                forgeStatus?.apiEnabled
+                  ? 'rgba(16, 185, 129, 0.3)'
+                  : forgeStatus?.online
+                  ? 'rgba(245, 158, 11, 0.4)'
+                  : 'rgba(244, 63, 94, 0.3)'
+              }`,
               borderRadius: 'var(--radius-full)',
               fontSize: '0.78rem',
               fontWeight: 600,
-              color: forgeOnline ? '#6ee7b7' : '#fda4af',
+              color: forgeStatus?.apiEnabled
+                ? '#6ee7b7'
+                : forgeStatus?.online
+                ? '#fcd34d'
+                : '#fda4af',
               cursor: 'pointer',
             }}
           >
@@ -141,11 +165,25 @@ export const Navbar: React.FC<NavbarProps> = ({
               width: 7,
               height: 7,
               borderRadius: '50%',
-              background: forgeOnline ? '#10b981' : '#f43f5e',
-              boxShadow: forgeOnline ? '0 0 8px #10b981' : '0 0 8px #f43f5e',
+              background: forgeStatus?.apiEnabled
+                ? '#10b981'
+                : forgeStatus?.online
+                ? '#f59e0b'
+                : '#f43f5e',
+              boxShadow: forgeStatus?.apiEnabled
+                ? '0 0 8px #10b981'
+                : forgeStatus?.online
+                ? '0 0 8px #f59e0b'
+                : '0 0 8px #f43f5e',
             }} />
             <Server size={14} />
-            <span>{forgeOnline ? 'Forge Online' : 'Forge Offline'}</span>
+            <span>
+              {forgeStatus?.apiEnabled
+                ? 'Forge Conectado'
+                : forgeStatus?.online
+                ? 'Forge (Falta --api)'
+                : 'Forge Offline'}
+            </span>
             <RefreshCw size={12} style={{ animation: checkingForge ? 'spin 1s linear infinite' : 'none', opacity: 0.6 }} />
           </div>
 

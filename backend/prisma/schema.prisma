@@ -31,9 +31,12 @@ enum DeckStatus {
 }
 
 enum VlmModel {
-  GEMINI_2_0_FLASH  // Rápido (~1.5s/carta), ideal para mazos grandes
-  GEMINI_1_5_PRO    // Mayor fidelidad al Prompt Maestro
-  GEMINI_2_0_PRO    // Máxima calidad
+  GEMINI_3_6_FLASH      // Recomendado: alta velocidad y calidad
+  GEMINI_3_5_FLASH_LITE // Ultra rápido
+  GEMINI_3_1_PRO        // Razonamiento profundo
+  GEMINI_2_0_FLASH
+  GEMINI_1_5_PRO
+  GEMINI_2_0_PRO
 }
 
 enum CardType {

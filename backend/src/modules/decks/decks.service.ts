@@ -7,8 +7,11 @@ import { PrismaService } from '../../database/prisma.service';
 import { MoxfieldParserService } from '../cards/moxfield-parser.service';
 import { ScryfallService } from '../scryfall/scryfall.service';
 import { VlmService } from '../vlm/vlm.service';
+import { ForgeService } from '../forge/forge.service';
 import { CreateDeckDto } from './dto/create-deck.dto';
 import { CardStatus, CardType, DeckStatus, DfcFace, GenerationStatus, Prisma } from '@prisma/client';
+import * as fs from 'fs';
+import * as path from 'path';
 
 @Injectable()
 export class DecksService {
@@ -19,6 +22,7 @@ export class DecksService {
     private readonly moxfieldParser: MoxfieldParserService,
     private readonly scryfallService: ScryfallService,
     private readonly vlmService: VlmService,
+    private readonly forgeService: ForgeService,
   ) {}
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -312,6 +316,199 @@ export class DecksService {
       processed,
       failed,
       deckStatus: allDone === 0 ? DeckStatus.RENDERING : DeckStatus.VLM_PROMPTING,
+    };
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Renderizar Cartas en Forge SD (txt2img)
+  //  1. Obtiene el prompt Danbooru (o lo genera al vuelo con Gemini si falta)
+  //  2. Construye payload de Forge con steps, cfg, sampler y ADetailer
+  //  3. Envía a /sdapi/v1/txt2img
+  //  4. Guarda el PNG con metadatos incrustados en /storage/renders/{deckId}/
+  //  5. Actualiza status a GENERATED
+  // ────────────────────────────────────────────────────────────────────────────
+  async renderCards(deckId: string, cardIds?: string[]) {
+    const cardFilter: Prisma.CardWhereInput = cardIds && cardIds.length > 0
+      ? { id: { in: cardIds }, deckId }
+      : { deckId };
+
+    const deck = await this.prisma.deck.findUnique({
+      where: { id: deckId },
+      include: {
+        cards: {
+          where: cardFilter,
+          include: {
+            generations: {
+              where: { isSelected: true },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+            },
+          },
+          orderBy: { orderIndex: 'asc' },
+        },
+      },
+    });
+
+    if (!deck) throw new NotFoundException(`Deck with id "${deckId}" not found`);
+
+    const targetCards = deck.cards;
+    if (targetCards.length === 0) {
+      return { message: 'No target cards found to render', rendered: 0, failed: 0 };
+    }
+
+    this.logger.log(
+      `Starting Forge SD rendering for deck "${deck.name}" (${targetCards.length} cards)`,
+    );
+
+    const forgeConfig = (deck.forgeConfig as Record<string, any>) ?? {};
+    const rootStorage = path.join(process.cwd(), '..', 'storage');
+    const storageDir = path.join(rootStorage, 'renders', deckId);
+    if (!fs.existsSync(storageDir)) {
+      fs.mkdirSync(storageDir, { recursive: true });
+    }
+
+    let rendered = 0;
+    let failed = 0;
+
+    for (const card of targetCards) {
+      try {
+        let cardGen = card.generations?.[0];
+
+        // Si la carta aún no tiene prompt Danbooru, lo generamos con Gemini primero
+        if (!cardGen || !cardGen.danbooruPrompt) {
+          this.logger.log(`Card "${card.name}" has no prompt yet, generating with Gemini first...`);
+          let localImagePath = card.localArtCropPath;
+          if (!localImagePath && card.artCropUrl) {
+            localImagePath = await this.vlmService.downloadArtCrop(card.artCropUrl, deckId, card.id);
+            await this.prisma.card.update({ where: { id: card.id }, data: { localArtCropPath: localImagePath } });
+          }
+
+          if (localImagePath) {
+            const chat = this.vlmService.createChat(deck.vlmMasterPrompt, deck.vlmModel);
+            const { vlmRawOutput, danbooruPrompt } = await this.vlmService.generateDanbooruPrompt(
+              chat,
+              card.name,
+              card.typeLine,
+              localImagePath,
+            );
+
+            cardGen = await this.prisma.cardGeneration.create({
+              data: {
+                cardId: card.id,
+                vlmRawOutput,
+                danbooruPrompt,
+                negativePrompt: (forgeConfig.negative_prompt as string) ?? '',
+                seed: BigInt(-1),
+                forgePayload: {},
+                status: GenerationStatus.QUEUED,
+                isSelected: true,
+              },
+            });
+
+            await this.prisma.card.update({
+              where: { id: card.id },
+              data: { status: CardStatus.VLM_PROMPTED },
+            });
+          }
+        }
+
+        if (!cardGen || !cardGen.danbooruPrompt) {
+          this.logger.warn(`Could not obtain prompt for card "${card.name}", skipping render`);
+          failed++;
+          continue;
+        }
+
+        // Marcar carta como GENERATING
+        await this.prisma.card.update({
+          where: { id: card.id },
+          data: { status: CardStatus.GENERATING },
+        });
+
+        // Construir payload Forge SD
+        const payload: Record<string, any> = {
+          prompt: cardGen.danbooruPrompt,
+          negative_prompt: forgeConfig.negative_prompt ?? 'worst quality, low quality, bad anatomy, text, watermark, signature',
+          steps: forgeConfig.steps ?? 28,
+          cfg_scale: forgeConfig.cfg_scale ?? 6.0,
+          sampler_name: forgeConfig.sampler_name ?? 'Euler a',
+          scheduler: forgeConfig.scheduler ?? 'Karras',
+          width: forgeConfig.width ?? 832,
+          height: forgeConfig.height ?? 1216,
+          seed: -1,
+        };
+
+        // ADetailer config
+        if (forgeConfig.adetailer_face || forgeConfig.adetailer_hand) {
+          const adArgs: any[] = [true];
+          if (forgeConfig.adetailer_face) {
+            adArgs.push({
+              ad_model: forgeConfig.adetailer_face_model ?? 'face_yolov8n.pt',
+              ad_confidence: forgeConfig.adetailer_face_confidence ?? 0.3,
+              ad_denoising_strength: forgeConfig.adetailer_face_denoising_strength ?? 0.4,
+            });
+          }
+          if (forgeConfig.adetailer_hand) {
+            adArgs.push({
+              ad_model: forgeConfig.adetailer_hand_model ?? 'hand_yolov8n.pt',
+              ad_denoising_strength: forgeConfig.adetailer_hand_denoising_strength ?? 0.4,
+            });
+          }
+          payload.alwayson_scripts = {
+            ADetailer: {
+              args: adArgs,
+            },
+          };
+        }
+
+        this.logger.log(`[${rendered + 1}/${targetCards.length}] Sending to Forge SD txt2img: "${card.name}"`);
+        const forgeRes = await this.forgeService.txt2img(payload);
+
+        if (forgeRes.images && forgeRes.images.length > 0) {
+          const base64Img = forgeRes.images[0];
+          let parsedInfo: any = {};
+          try {
+            parsedInfo = typeof forgeRes.info === 'string' ? JSON.parse(forgeRes.info) : forgeRes.info;
+          } catch {}
+          const realSeed = parsedInfo.seed ?? -1;
+
+          const fileName = `${card.id}_${realSeed}.png`;
+          const filePath = path.join(storageDir, fileName);
+          fs.writeFileSync(filePath, Buffer.from(base64Img, 'base64'));
+
+          const relativeImagePath = `/storage/renders/${deckId}/${fileName}`;
+
+          await this.prisma.cardGeneration.update({
+            where: { id: cardGen.id },
+            data: {
+              seed: BigInt(realSeed),
+              imagePath: relativeImagePath,
+              forgePayload: payload,
+              forgeMetadata: parsedInfo,
+              status: GenerationStatus.SUCCESS,
+            },
+          });
+
+          await this.prisma.card.update({
+            where: { id: card.id },
+            data: { status: CardStatus.GENERATED },
+          });
+
+          rendered++;
+          this.logger.log(`Render saved for "${card.name}" -> ${filePath}`);
+        } else {
+          this.logger.error(`No images returned from Forge for "${card.name}"`);
+          failed++;
+        }
+      } catch (err: any) {
+        this.logger.error(`Forge render error for "${card.name}": ${err.message}`);
+        failed++;
+      }
+    }
+
+    return {
+      message: 'Renderizado en Forge finalizado',
+      rendered,
+      failed,
     };
   }
 

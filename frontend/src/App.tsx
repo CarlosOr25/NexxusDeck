@@ -86,6 +86,12 @@ export const App: React.FC = () => {
     await loadActiveDeck(activeDeckId);
   };
 
+  const handleRenderCards = async (cardIds?: string[]) => {
+    if (!activeDeckId) return;
+    await api.renderCards(activeDeckId, cardIds);
+    await loadActiveDeck(activeDeckId);
+  };
+
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       {/* Top Navigation */}
@@ -104,6 +110,7 @@ export const App: React.FC = () => {
             onBack={() => setActiveDeckId(null)}
             onRefreshDeck={() => loadActiveDeck(activeDeckId)}
             onGeneratePrompts={handleGeneratePrompts}
+            onRenderCards={handleRenderCards}
             onOpenCardDetail={(card) => setSelectedCardForModal(card)}
           />
         ) : (
