@@ -6,8 +6,9 @@ import {
 import { PrismaService } from '../../database/prisma.service';
 import { MoxfieldParserService } from '../cards/moxfield-parser.service';
 import { ScryfallService } from '../scryfall/scryfall.service';
+import { VlmService } from '../vlm/vlm.service';
 import { CreateDeckDto } from './dto/create-deck.dto';
-import { CardStatus, CardType, DeckStatus, DfcFace, Prisma } from '@prisma/client';
+import { CardStatus, CardType, DeckStatus, DfcFace, GenerationStatus, Prisma } from '@prisma/client';
 
 @Injectable()
 export class DecksService {
@@ -17,6 +18,7 @@ export class DecksService {
     private readonly prisma: PrismaService,
     private readonly moxfieldParser: MoxfieldParserService,
     private readonly scryfallService: ScryfallService,
+    private readonly vlmService: VlmService,
   ) {}
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -169,6 +171,142 @@ export class DecksService {
     await this.findOne(id); // throws 404 if not found
     await this.prisma.deck.delete({ where: { id } });
     return { message: `Deck "${id}" deleted successfully` };
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Generar Prompts Danbooru con Gemini VLM
+  //  Orquesta el proceso carta por carta:
+  //  1. Descarga art_crop de Scryfall a disco
+  //  2. Envía imagen + nombre al chat de Gemini
+  //  3. Guarda el prompt Danbooru en card_generations
+  //  4. Actualiza status de la carta
+  // ────────────────────────────────────────────────────────────────────────────
+  async generatePrompts(deckId: string) {
+    const deck = await this.prisma.deck.findUnique({
+      where: { id: deckId },
+      include: {
+        cards: {
+          where: { status: CardStatus.PENDING },
+          orderBy: { orderIndex: 'asc' },
+        },
+      },
+    });
+
+    if (!deck) throw new NotFoundException(`Deck with id "${deckId}" not found`);
+
+    const pendingCards = deck.cards;
+    if (pendingCards.length === 0) {
+      return { message: 'No pending cards to process', processed: 0 };
+    }
+
+    this.logger.log(
+      `Starting VLM prompting for deck "${deck.name}" — ${pendingCards.length} cards pending`,
+    );
+
+    // Obtener el negative_prompt del forgeConfig
+    const forgeConfig = deck.forgeConfig as Record<string, unknown>;
+    const negativePrompt = (forgeConfig?.negative_prompt as string) ?? '';
+
+    // Actualizar estado del mazo a VLM_PROMPTING
+    await this.prisma.deck.update({
+      where: { id: deckId },
+      data: { status: DeckStatus.VLM_PROMPTING },
+    });
+
+    // Crear sesión de chat con el Prompt Maestro del usuario
+    const chat = this.vlmService.createChat(deck.vlmMasterPrompt, deck.vlmModel);
+
+    let processed = 0;
+    let failed = 0;
+
+    for (const card of pendingCards) {
+      try {
+        // 1. Descargar art_crop a disco si tiene URL
+        let localImagePath: string | null = card.localArtCropPath;
+
+        if (!localImagePath && card.artCropUrl) {
+          localImagePath = await this.vlmService.downloadArtCrop(
+            card.artCropUrl,
+            deckId,
+            card.id,
+          );
+          // Guardar la ruta local en la carta
+          await this.prisma.card.update({
+            where: { id: card.id },
+            data: { localArtCropPath: localImagePath },
+          });
+        }
+
+        if (!localImagePath) {
+          this.logger.warn(`Card "${card.name}" has no art crop URL — skipping VLM`);
+          continue;
+        }
+
+        // 2. Enviar al VLM y obtener el prompt Danbooru
+        this.logger.log(`[${processed + 1}/${pendingCards.length}] Processing: "${card.name}"`);
+        const { vlmRawOutput, danbooruPrompt } = await this.vlmService.generateDanbooruPrompt(
+          chat,
+          card.name,
+          card.typeLine,
+          localImagePath,
+        );
+
+        // 3. Guardar la generación en la base de datos
+        await this.prisma.$transaction([
+          this.prisma.cardGeneration.create({
+            data: {
+              cardId: card.id,
+              vlmRawOutput,
+              danbooruPrompt,
+              negativePrompt,
+              seed: BigInt(-1), // -1 = seed aleatoria en Forge SD
+              forgePayload: {},  // Se completará en la Fase 4 (ForgeService)
+              status: GenerationStatus.QUEUED,
+              isSelected: true,
+            },
+          }),
+          this.prisma.card.update({
+            where: { id: card.id },
+            data: { status: CardStatus.VLM_PROMPTED },
+          }),
+        ]);
+
+        processed++;
+
+        // Delay entre cartas: ~2s para no saturar la API de Gemini
+        await this.delay(2000);
+
+      } catch (error: unknown) {
+        this.logger.error(
+          `Error processing card "${card.name}": ${String(error)}`,
+        );
+        failed++;
+        // No interrumpimos el proceso por una carta que falla
+        await this.delay(2000);
+      }
+    }
+
+    // Actualizar estado del mazo
+    const allDone = await this.prisma.card.count({
+      where: { deckId, status: CardStatus.PENDING },
+    });
+    if (allDone === 0) {
+      await this.prisma.deck.update({
+        where: { id: deckId },
+        data: { status: DeckStatus.RENDERING },
+      });
+    }
+
+    this.logger.log(
+      `VLM prompting complete for "${deck.name}": ${processed} processed, ${failed} failed`,
+    );
+
+    return {
+      message: `VLM prompting complete`,
+      processed,
+      failed,
+      deckStatus: allDone === 0 ? DeckStatus.RENDERING : DeckStatus.VLM_PROMPTING,
+    };
   }
 
   // ────────────────────────────────────────────────────────────────────────────

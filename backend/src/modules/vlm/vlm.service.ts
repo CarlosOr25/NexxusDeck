@@ -1,0 +1,158 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { GoogleGenAI } from '@google/genai';
+import * as fs from 'fs';
+import * as path from 'path';
+import axios from 'axios';
+
+// Mapa de enum VlmModel (Prisma) al string del modelo de Gemini
+export const VLM_MODEL_MAP: Record<string, string> = {
+  GEMINI_2_0_FLASH: 'gemini-2.0-flash',
+  GEMINI_1_5_PRO:   'gemini-1.5-pro',
+  GEMINI_2_0_PRO:   'gemini-2.0-pro',
+};
+
+export interface DanbooruPromptResult {
+  vlmRawOutput: string;
+  danbooruPrompt: string;
+}
+
+@Injectable()
+export class VlmService {
+  private readonly logger = new Logger(VlmService.name);
+  private readonly genAI: GoogleGenAI;
+  private readonly storagePath: string;
+
+  constructor(private readonly config: ConfigService) {
+    const apiKey = this.config.get<string>('GEMINI_API_KEY');
+    if (!apiKey || apiKey === 'your_gemini_api_key_here') {
+      this.logger.warn('⚠️  GEMINI_API_KEY no configurada. VlmService no funcionará.');
+    }
+    this.genAI = new GoogleGenAI({ apiKey: apiKey ?? '' });
+    this.storagePath = this.config.get<string>('STORAGE_PATH') ?? './storage';
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Crea una sesión de chat con Gemini usando el Prompt Maestro VLM
+  //  como System Instructions. Esta sesión mantiene contexto entre cartas.
+  // ────────────────────────────────────────────────────────────────────────────
+  createChat(vlmMasterPrompt: string, vlmModelEnum: string) {
+    const modelName = VLM_MODEL_MAP[vlmModelEnum] ?? 'gemini-1.5-pro';
+    this.logger.log(`Creating Gemini chat session with model: ${modelName}`);
+
+    return this.genAI.chats.create({
+      model: modelName,
+      config: {
+        systemInstruction: vlmMasterPrompt,
+      },
+    });
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Envía una carta al chat de Gemini (imagen + nombre + tipo)
+  //  y recibe el prompt de Danbooru.
+  // ────────────────────────────────────────────────────────────────────────────
+  async generateDanbooruPrompt(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    chat: any,
+    cardName: string,
+    typeLine: string,
+    localImagePath: string,
+  ): Promise<DanbooruPromptResult> {
+    // Leer la imagen del arte de la carta y convertir a Base64
+    const imageBuffer = fs.readFileSync(localImagePath);
+    const base64Image = imageBuffer.toString('base64');
+
+    // Determinar MIME type según la extensión del archivo
+    const ext = path.extname(localImagePath).toLowerCase();
+    const mimeType = ext === '.png' ? 'image/png' : 'image/jpeg';
+
+    const message = [
+      // Imagen del arte de la carta (art_crop de Scryfall)
+      {
+        inlineData: {
+          mimeType,
+          data: base64Image,
+        },
+      },
+      // Texto con el nombre y tipo de la carta
+      {
+        text: `Carta: "${cardName}"\nTipo: ${typeLine}\n\nGenera el prompt de Danbooru para esta carta.`,
+      },
+    ];
+
+    const response = await chat.sendMessage({ message });
+    const rawOutput: string = response.text ?? '';
+
+    // El VLM puede responder con el prompt entre bloques de código markdown.
+    // Limpiamos el output para extraer solo los tags Danbooru.
+    const danbooruPrompt = this.cleanDanbooruPrompt(rawOutput);
+
+    return { vlmRawOutput: rawOutput, danbooruPrompt };
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Descarga el art_crop de Scryfall a disco local
+  //  para enviarlo al VLM como imagen inline.
+  // ────────────────────────────────────────────────────────────────────────────
+  async downloadArtCrop(
+    url: string,
+    deckId: string,
+    cardId: string,
+  ): Promise<string> {
+    const dir = path.join(this.storagePath, 'art_crops', deckId);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    // Determinar extensión según la URL
+    const ext = url.includes('.png') ? '.png' : '.jpg';
+    const destPath = path.join(dir, `${cardId}${ext}`);
+
+    // Si ya está descargada, no la volvemos a bajar
+    if (fs.existsSync(destPath)) {
+      this.logger.debug(`Art crop already downloaded: ${destPath}`);
+      return destPath;
+    }
+
+    this.logger.debug(`Downloading art crop: ${url}`);
+    const response = await axios.get<ArrayBuffer>(url, {
+      responseType: 'arraybuffer',
+      headers: {
+        'User-Agent': 'NexusDeck/1.0 (MTG Proxy Art Automation)',
+      },
+      timeout: 15000,
+    });
+
+    fs.writeFileSync(destPath, Buffer.from(response.data));
+    return destPath;
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Limpia la respuesta del VLM para extraer solo el prompt de Danbooru.
+  //  Elimina bloques markdown, texto introductorio y texto explicativo.
+  // ────────────────────────────────────────────────────────────────────────────
+  private cleanDanbooruPrompt(raw: string): string {
+    // Eliminar bloques de código markdown (```...```)
+    let cleaned = raw.replace(/```[\w]*\n?([\s\S]*?)```/g, '$1');
+
+    // Si hay varias líneas, tomar la que parezca contener tags Danbooru
+    // (líneas con comas y tags en formato danbooru)
+    const lines = cleaned
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+
+    // Buscar la línea más larga con comas (probable lista de tags)
+    const tagLine = lines.sort((a, b) => b.length - a.length)[0] ?? cleaned;
+
+    // Limpiar asteriscos, negritas de markdown y espacios extra
+    cleaned = tagLine
+      .replace(/\*\*/g, '')
+      .replace(/\*/g, '')
+      .replace(/#+\s/g, '')
+      .trim();
+
+    return cleaned;
+  }
+}

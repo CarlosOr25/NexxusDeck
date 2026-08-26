@@ -46,6 +46,18 @@ export class DecksController {
   }
 
   /**
+   * POST /api/v1/decks/:id/generate-prompts
+   * Dispara la generación de prompts Danbooru para todas las cartas PENDING
+   * del mazo. El proceso es secuencial (~2s/carta por rate limit de Gemini).
+   * Para un mazo de 130 cartas: ~5-6 minutos.
+   */
+  @Post(':id/generate-prompts')
+  @HttpCode(HttpStatus.OK)
+  generatePrompts(@Param('id', ParseUUIDPipe) id: string) {
+    return this.decksService.generatePrompts(id);
+  }
+
+  /**
    * DELETE /api/v1/decks/:id
    * Elimina un mazo y todas sus cartas y generaciones (cascade).
    */
