@@ -1,0 +1,36 @@
+# ── Dependencies ───────────────────────────────
+node_modules/
+**/node_modules/
+
+# ── Build output ───────────────────────────────
+dist/
+**/dist/
+build/
+
+# ── Environment variables (NUNCA subir) ────────
+.env
+.env.local
+.env.*.local
+
+# ── Prisma engines (se regeneran con prisma generate) ──
+**/generated/
+backend/node_modules/.prisma/
+
+# ── Logs ───────────────────────────────────────
+*.log
+npm-debug.log*
+logs/
+
+# ── Storage local (renders e imágenes) ─────────
+storage/
+uploads/
+
+# ── OS & Editor ────────────────────────────────
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# ── Coverage & Test ────────────────────────────
+coverage/
+*.lcov

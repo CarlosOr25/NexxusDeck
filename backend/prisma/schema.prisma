@@ -1,0 +1,228 @@
+// ─────────────────────────────────────────────────────────────────────────────
+//  NEXUSDECK - Prisma Schema
+//  Database: PostgreSQL 18
+//
+//  Arquitectura simplificada:
+//  Las reglas de contradicción, tags baneados, razas MTG, etc. son
+//  responsabilidad del Prompt Maestro VLM que escribe el usuario.
+//  La app solo orquesta el flujo: Deck → Cards → VLM → Forge SD → Export.
+// ─────────────────────────────────────────────────────────────────────────────
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Enums
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum DeckStatus {
+  DRAFT             // Mazo recién creado, sin cartas
+  PARSED            // Cartas importadas desde Moxfield
+  VLM_PROMPTING     // Enviando cartas al VLM carta por carta
+  RENDERING         // Forge SD renderizando imágenes
+  READY_FOR_REVIEW  // Todas las cartas generadas, listo para QA
+  EXPORTED          // Aprobado y empaquetado para Proxyshop
+}
+
+enum VlmModel {
+  GEMINI_2_0_FLASH  // Rápido (~1.5s/carta), ideal para mazos grandes
+  GEMINI_1_5_PRO    // Mayor fidelidad al Prompt Maestro
+  GEMINI_2_0_PRO    // Máxima calidad
+}
+
+enum CardType {
+  CREATURE
+  BASIC_LAND
+  TOKEN
+  SPELL        // Instants & Sorceries
+  ARTIFACT
+  ENCHANTMENT
+  PLANESWALKER
+  LAND         // Non-basic lands
+  BATTLE
+}
+
+enum DfcFace {
+  NONE  // No es DFC
+  A     // Cara delantera
+  B     // Cara trasera
+}
+
+enum CardStatus {
+  PENDING        // Importada, sin procesar
+  VLM_PROMPTED   // Prompt Danbooru generado por el VLM
+  GENERATING     // En la cola de Forge SD
+  GENERATED      // Imagen disponible para revisión
+  APPROVED       // Aprobada para exportar
+  REJECTED       // Rechazada — se regenerará
+}
+
+enum GenerationStatus {
+  QUEUED      // En cola de trabajo
+  PROCESSING  // Forge SD procesando
+  SUCCESS     // Imagen recibida correctamente
+  FAILED      // Error en Forge SD
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Deck — Mazo principal
+//  El vlmMasterPrompt contiene TODAS las reglas (escrito por el usuario):
+//  temática, estilo, encuadre, tags baneados, razas MTG, etc.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Deck {
+  id     String     @id @default(uuid()) @db.Uuid
+  name   String     @db.VarChar(255)
+  status DeckStatus @default(DRAFT)
+
+  // ── VLM Configuration ──────────────────────────────────────────────────
+  /// System Instructions completas para Gemini:
+  /// incluye temática, reglas de Danbooru, encuadre, razas, etc.
+  /// El usuario lo escribe manualmente antes de procesar el mazo.
+  vlmMasterPrompt String   @map("vlm_master_prompt") @db.Text
+  vlmModel        VlmModel @default(GEMINI_1_5_PRO)  @map("vlm_model")
+
+  // ── Moxfield Import ────────────────────────────────────────────────────
+  /// Texto completo pegado desde Moxfield
+  rawDecklist String @map("raw_decklist") @db.Text
+
+  // ── Forge SD Configuration (JSONB) ────────────────────────────────────
+  /// Parámetros de generación: steps, cfg_scale, sampler_name, scheduler,
+  /// width, height, checkpoint, clip_skip, negative_prompt,
+  /// adetailer_face, adetailer_hand, adetailer_face_model, etc.
+  forgeConfig Json @map("forge_config") @db.JsonB
+
+  // ── Timestamps ─────────────────────────────────────────────────────────
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt      @map("updated_at")
+
+  // ── Relations ──────────────────────────────────────────────────────────
+  cards Card[]
+
+  @@map("decks")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Card — Carta individual del mazo
+//  Soporte nativo para DFC A/B, Tokens y orden estricto de Proxyshop
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Card {
+  id     String @id @default(uuid()) @db.Uuid
+  deckId String @map("deck_id") @db.Uuid
+  deck   Deck   @relation(fields: [deckId], references: [id], onDelete: Cascade)
+
+  // ── Card Identity ──────────────────────────────────────────────────────
+  /// Nombre en la lista, puede incluir sufijo "[A]" o "[B]" para DFC
+  name       String   @db.VarChar(255)
+  /// Nombre oficial de Scryfall sin sufijos
+  oracleName String   @map("oracle_name") @db.VarChar(255)
+  /// Ej: "Creature — Merfolk Wizard" (viene de Scryfall)
+  typeLine   String   @map("type_line") @db.VarChar(255)
+  cardType   CardType @map("card_type")
+  colors     String[] /// Colores WUBRG del JSON de Scryfall
+
+  // ── DFC & Token Flags ──────────────────────────────────────────────────
+  isDfc   Boolean @default(false) @map("is_dfc")
+  dfcFace DfcFace @default(NONE)  @map("dfc_face")
+  isToken Boolean @default(false) @map("is_token")
+
+  // ── Proxyshop Ordering ─────────────────────────────────────────────────
+  /// Secuencia de exportación estricta:
+  /// Cartas regulares (1..N) → Tokens y DFC A/B al final (obligatorio)
+  orderIndex Int @map("order_index")
+
+  // ── Scryfall Data ──────────────────────────────────────────────────────
+  scryfallId       String? @map("scryfall_id")       @db.VarChar(100)
+  artCropUrl       String? @map("art_crop_url")       @db.Text
+  /// Ruta local de la imagen descargada de Scryfall (se envía al VLM)
+  localArtCropPath String? @map("local_art_crop_path") @db.Text
+
+  // ── Status ─────────────────────────────────────────────────────────────
+  status CardStatus @default(PENDING)
+
+  // ── Timestamps ─────────────────────────────────────────────────────────
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt      @map("updated_at")
+
+  // ── Relations ──────────────────────────────────────────────────────────
+  generations CardGeneration[]
+
+  @@index([deckId])
+  @@index([status])
+  @@index([orderIndex])
+  @@map("cards")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  CardGeneration — Historial de Generaciones por Carta
+//  Cada intento queda registrado: prompt Danbooru, payload Forge, imagen
+// ─────────────────────────────────────────────────────────────────────────────
+
+model CardGeneration {
+  id     String @id @default(uuid()) @db.Uuid
+  cardId String @map("card_id") @db.Uuid
+  card   Card   @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  // ── VLM Output ─────────────────────────────────────────────────────────
+  /// Respuesta bruta del VLM (Gemini) sin modificar
+  vlmRawOutput   String? @map("vlm_raw_output")   @db.Text
+  /// Prompt Danbooru listo para enviar a Forge SD
+  danbooruPrompt String  @map("danbooru_prompt")  @db.Text
+  /// Negative prompt enviado a Forge SD
+  negativePrompt String  @map("negative_prompt")  @db.Text
+
+  // ── Forge SD Execution ─────────────────────────────────────────────────
+  seed          BigInt /// Semilla usada (-1 = aleatoria en Forge)
+  /// JSON exacto enviado a /sdapi/v1/txt2img (incluye alwayson_scripts ADetailer)
+  forgePayload  Json   @map("forge_payload")  @db.JsonB
+  /// Respuesta de Forge: PNGInfo, seed real, logs de ADetailer
+  forgeMetadata Json?  @map("forge_metadata") @db.JsonB
+
+  // ── Storage ────────────────────────────────────────────────────────────
+  /// Ruta local del PNG con metadatos incrustados por Forge
+  imagePath     String? @map("image_path")     @db.Text
+  /// Miniatura para la UI de revisión (QA grid)
+  thumbnailPath String? @map("thumbnail_path") @db.Text
+
+  // ── Selection & Status ─────────────────────────────────────────────────
+  /// true = esta es la versión aprobada para exportar en Proxyshop
+  isSelected Boolean          @default(false) @map("is_selected")
+  status     GenerationStatus @default(QUEUED)
+
+  // ── Timestamps ─────────────────────────────────────────────────────────
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([cardId])
+  @@index([status])
+  @@map("card_generations")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  ForgePreset — Presets Reutilizables de Configuración de Forge SD
+//  Se pueden importar desde los metadatos PNG de una imagen existente
+// ─────────────────────────────────────────────────────────────────────────────
+
+model ForgePreset {
+  id   String @id @default(uuid()) @db.Uuid
+  name String @db.VarChar(200)
+
+  /// Parámetros completos de Forge en JSONB:
+  /// steps, cfg_scale, sampler_name, scheduler, width, height,
+  /// checkpoint, clip_skip, negative_prompt, vae,
+  /// adetailer_face, adetailer_hand, adetailer_face_model,
+  /// adetailer_hand_model, adetailer_denoising_strength
+  config    Json    @db.JsonB
+  isDefault Boolean @default(false) @map("is_default")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt      @map("updated_at")
+
+  @@map("forge_presets")
+}
