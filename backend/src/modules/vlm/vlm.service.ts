@@ -7,9 +7,13 @@ import axios from 'axios';
 
 // Mapa de enum VlmModel (Prisma) al string del modelo de Gemini
 export const VLM_MODEL_MAP: Record<string, string> = {
-  GEMINI_2_0_FLASH: 'gemini-2.0-flash',
-  GEMINI_1_5_PRO:   'gemini-1.5-pro',
-  GEMINI_2_0_PRO:   'gemini-2.0-pro',
+  GEMINI_3_6_FLASH:      'gemini-3.6-flash',       // Recomendado: alta velocidad y calidad
+  GEMINI_3_5_FLASH_LITE: 'gemini-3.5-flash-lite',  // Ultra rápido
+  GEMINI_3_1_PRO:        'gemini-3.1-pro-preview', // Razonamiento profundo
+  // Retrocompatibilidad
+  GEMINI_2_0_FLASH:      'gemini-3.6-flash',
+  GEMINI_1_5_PRO:        'gemini-3.6-flash',
+  GEMINI_2_0_PRO:        'gemini-3.1-pro-preview',
 };
 
 export interface DanbooruPromptResult {

@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { DecksService } from './decks.service';
 import { CreateDeckDto } from './dto/create-deck.dto';
+import { GeneratePromptsDto } from './dto/generate-prompts.dto';
 
 @Controller('decks')
 export class DecksController {
@@ -47,14 +48,17 @@ export class DecksController {
 
   /**
    * POST /api/v1/decks/:id/generate-prompts
-   * Dispara la generación de prompts Danbooru para todas las cartas PENDING
-   * del mazo. El proceso es secuencial (~2s/carta por rate limit de Gemini).
-   * Para un mazo de 130 cartas: ~5-6 minutos.
+   * Dispara la generación de prompts Danbooru con Gemini.
+   * Acepta un body opcional: { "cardIds": ["uuid1", "uuid2"] }
+   * Si no se envían cardIds, procesa todas las pendientes del mazo.
    */
   @Post(':id/generate-prompts')
   @HttpCode(HttpStatus.OK)
-  generatePrompts(@Param('id', ParseUUIDPipe) id: string) {
-    return this.decksService.generatePrompts(id);
+  generatePrompts(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto?: GeneratePromptsDto,
+  ) {
+    return this.decksService.generatePrompts(id, dto?.cardIds);
   }
 
   /**

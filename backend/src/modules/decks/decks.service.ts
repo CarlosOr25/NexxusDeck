@@ -181,12 +181,18 @@ export class DecksService {
   //  3. Guarda el prompt Danbooru en card_generations
   //  4. Actualiza status de la carta
   // ────────────────────────────────────────────────────────────────────────────
-  async generatePrompts(deckId: string) {
+  async generatePrompts(deckId: string, cardIds?: string[]) {
+    // Si se enviaron IDs específicos, filtramos exactamente esas cartas.
+    // Si no, tomamos todas las que estén en estado PENDING.
+    const cardFilter: Prisma.CardWhereInput = cardIds && cardIds.length > 0
+      ? { id: { in: cardIds }, deckId }
+      : { status: CardStatus.PENDING };
+
     const deck = await this.prisma.deck.findUnique({
       where: { id: deckId },
       include: {
         cards: {
-          where: { status: CardStatus.PENDING },
+          where: cardFilter,
           orderBy: { orderIndex: 'asc' },
         },
       },
@@ -194,13 +200,13 @@ export class DecksService {
 
     if (!deck) throw new NotFoundException(`Deck with id "${deckId}" not found`);
 
-    const pendingCards = deck.cards;
-    if (pendingCards.length === 0) {
-      return { message: 'No pending cards to process', processed: 0 };
+    const targetCards = deck.cards;
+    if (targetCards.length === 0) {
+      return { message: 'No target cards found to process', processed: 0, failed: 0 };
     }
 
     this.logger.log(
-      `Starting VLM prompting for deck "${deck.name}" — ${pendingCards.length} cards pending`,
+      `Starting VLM prompting for deck "${deck.name}" — processing ${targetCards.length} selected cards`,
     );
 
     // Obtener el negative_prompt del forgeConfig
@@ -219,7 +225,7 @@ export class DecksService {
     let processed = 0;
     let failed = 0;
 
-    for (const card of pendingCards) {
+    for (const card of targetCards) {
       try {
         // 1. Descargar art_crop a disco si tiene URL
         let localImagePath: string | null = card.localArtCropPath;
@@ -243,7 +249,7 @@ export class DecksService {
         }
 
         // 2. Enviar al VLM y obtener el prompt Danbooru
-        this.logger.log(`[${processed + 1}/${pendingCards.length}] Processing: "${card.name}"`);
+        this.logger.log(`[${processed + 1}/${targetCards.length}] Processing: "${card.name}"`);
         const { vlmRawOutput, danbooruPrompt } = await this.vlmService.generateDanbooruPrompt(
           chat,
           card.name,
