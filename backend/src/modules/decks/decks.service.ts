@@ -2,11 +2,12 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { MoxfieldParserService } from '../cards/moxfield-parser.service';
 import { ScryfallService } from '../scryfall/scryfall.service';
-import { VlmService } from '../vlm/vlm.service';
+import { VlmService, VLM_MODEL_MAP } from '../vlm/vlm.service';
 import { ForgeService } from '../forge/forge.service';
 import { CreateDeckDto } from './dto/create-deck.dto';
 import { CardStatus, CardType, DeckStatus, DfcFace, GenerationStatus, Prisma } from '@prisma/client';
@@ -14,7 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 @Injectable()
-export class DecksService {
+export class DecksService implements OnModuleInit {
   private readonly logger = new Logger(DecksService.name);
 
   constructor(
@@ -24,6 +25,23 @@ export class DecksService {
     private readonly vlmService: VlmService,
     private readonly forgeService: ForgeService,
   ) {}
+
+  /**
+   * Al iniciar el servidor, limpia cualquier carta que quedó atascada en
+   * GENERATING (ej. reinicio del servidor mid-render) devolviéndolas a
+   * VLM_PROMPTED para que puedan renderizarse de nuevo.
+   */
+  async onModuleInit() {
+    const stuck = await this.prisma.card.updateMany({
+      where: { status: CardStatus.GENERATING },
+      data: { status: CardStatus.VLM_PROMPTED },
+    });
+    if (stuck.count > 0) {
+      this.logger.warn(
+        `Startup cleanup: ${stuck.count} card(s) were stuck in GENERATING — reset to VLM_PROMPTED`,
+      );
+    }
+  }
 
   // ────────────────────────────────────────────────────────────────────────────
   //  Crear Mazo
@@ -66,12 +84,17 @@ export class DecksService {
     const specialCards = parsedCards.filter((c) => c.isToken || c.dfcFace === 'B');
     const orderedParsed = [...regularCards, ...specialCards];
 
+    // Fetch TODOS los nombres de una sola vez con /cards/collection (bulk)
+    const oracleNames = orderedParsed.map((c) => c.oracleName);
+    const scryfallMap = await this.scryfallService.findByNameBulk(oracleNames);
+
     const cardCreateData: Prisma.CardCreateManyInput[] = [];
     let orderIndex = 1;
 
     for (const parsed of orderedParsed) {
-      // Scryfall usa el nombre oracle (sin [A]/[B])
-      const scryfallData = await this.scryfallService.findByName(parsed.oracleName);
+      // Lookup O(1) en el mapa bulk
+      const normalizedName = parsed.oracleName.split('//')[0].trim().toLowerCase();
+      const scryfallData = scryfallMap.get(normalizedName) ?? null;
 
       // Determinar tipo de carta
       let cardType: CardType = CardType.SPELL;
@@ -114,9 +137,6 @@ export class DecksService {
         artCropUrl,
         status: CardStatus.PENDING,
       });
-
-      // Rate limit de Scryfall: 100ms entre requests (~10 req/s)
-      await this.delay(100);
     }
 
     // 4. Insertar todas las cartas + actualizar estado del deck en transacción
@@ -157,6 +177,9 @@ export class DecksService {
         cards: {
           orderBy: { orderIndex: 'asc' },
           include: {
+            generations: {
+              orderBy: { createdAt: 'asc' },
+            },
             _count: { select: { generations: true } },
           },
         },
@@ -187,10 +210,10 @@ export class DecksService {
   // ────────────────────────────────────────────────────────────────────────────
   async generatePrompts(deckId: string, cardIds?: string[]) {
     // Si se enviaron IDs específicos, filtramos exactamente esas cartas.
-    // Si no, tomamos todas las que estén en estado PENDING.
+    // Si no, tomamos TODAS las cartas del mazo que no hayan sido generadas aún.
     const cardFilter: Prisma.CardWhereInput = cardIds && cardIds.length > 0
       ? { id: { in: cardIds }, deckId }
-      : { status: CardStatus.PENDING };
+      : { deckId, status: { in: [CardStatus.PENDING] } };
 
     const deck = await this.prisma.deck.findUnique({
       where: { id: deckId },
@@ -223,8 +246,11 @@ export class DecksService {
       data: { status: DeckStatus.VLM_PROMPTING },
     });
 
-    // Crear sesión de chat con el Prompt Maestro del usuario
-    const chat = this.vlmService.createChat(deck.vlmMasterPrompt, deck.vlmModel);
+    // Contexto de Gemini con el Prompt Maestro y modelo del mazo
+    const chatContext = {
+      vlmMasterPrompt: deck.vlmMasterPrompt,
+      modelName: VLM_MODEL_MAP[deck.vlmModel] ?? 'gemini-3.6-flash',
+    };
 
     let processed = 0;
     let failed = 0;
@@ -255,7 +281,7 @@ export class DecksService {
         // 2. Enviar al VLM y obtener el prompt Danbooru
         this.logger.log(`[${processed + 1}/${targetCards.length}] Processing: "${card.name}"`);
         const { vlmRawOutput, danbooruPrompt } = await this.vlmService.generateDanbooruPrompt(
-          chat,
+          chatContext,
           card.name,
           card.typeLine,
           localImagePath,
@@ -328,9 +354,11 @@ export class DecksService {
   //  5. Actualiza status a GENERATED
   // ────────────────────────────────────────────────────────────────────────────
   async renderCards(deckId: string, cardIds?: string[]) {
+    // Si se enviaron IDs específicos, filtramos exactamente esas cartas.
+    // Si no, tomamos las cartas del mazo listas para renderizar (con prompt generado o pendientes).
     const cardFilter: Prisma.CardWhereInput = cardIds && cardIds.length > 0
       ? { id: { in: cardIds }, deckId }
-      : { deckId };
+      : { deckId, status: { in: [CardStatus.VLM_PROMPTED, CardStatus.PENDING, CardStatus.REJECTED] } };
 
     const deck = await this.prisma.deck.findUnique({
       where: { id: deckId },
@@ -384,9 +412,12 @@ export class DecksService {
           }
 
           if (localImagePath) {
-            const chat = this.vlmService.createChat(deck.vlmMasterPrompt, deck.vlmModel);
+            const chatContext = {
+              vlmMasterPrompt: deck.vlmMasterPrompt,
+              modelName: VLM_MODEL_MAP[deck.vlmModel] ?? 'gemini-3.6-flash',
+            };
             const { vlmRawOutput, danbooruPrompt } = await this.vlmService.generateDanbooruPrompt(
-              chat,
+              chatContext,
               card.name,
               card.typeLine,
               localImagePath,
@@ -424,21 +455,54 @@ export class DecksService {
           data: { status: CardStatus.GENERATING },
         });
 
+        const batchSize = Math.max(1, Math.min(4, forgeConfig.imagesPerCard ?? 1));
+
         // Construir payload Forge SD
         const payload: Record<string, any> = {
           prompt: cardGen.danbooruPrompt,
           negative_prompt: forgeConfig.negative_prompt ?? 'worst quality, low quality, bad anatomy, text, watermark, signature',
-          steps: forgeConfig.steps ?? 28,
+          steps: forgeConfig.steps ?? 30,
           cfg_scale: forgeConfig.cfg_scale ?? 6.0,
           sampler_name: forgeConfig.sampler_name ?? 'Euler a',
-          scheduler: forgeConfig.scheduler ?? 'Karras',
-          width: forgeConfig.width ?? 832,
-          height: forgeConfig.height ?? 1216,
-          seed: -1,
+          scheduler: forgeConfig.scheduler ?? 'Automatic',
+          width: forgeConfig.width ?? 896,
+          height: forgeConfig.height ?? 1152,
+          batch_size: batchSize,
+          seed: -1, // Siempre aleatorio en cada carta
         };
 
-        // ADetailer config
-        if (forgeConfig.adetailer_face || forgeConfig.adetailer_hand) {
+        // Hires. fix config
+        if (forgeConfig.hiresFix?.enabled) {
+          payload.enable_hr = true;
+          payload.hr_upscaler = forgeConfig.hiresFix.upscaler || 'R-ESRGAN 4x+ Anime6B';
+          payload.hr_scale = forgeConfig.hiresFix.scale || 1.5;
+          payload.hr_second_pass_steps = forgeConfig.hiresFix.steps || 15;
+          payload.denoising_strength = forgeConfig.hiresFix.denoisingStrength || 0.35;
+          payload.hr_additional_modules = ['Use same choices'];
+          payload.hr_sampler_name = forgeConfig.sampler_name || 'Euler a';
+          payload.hr_scheduler = forgeConfig.scheduler || 'Automatic';
+          payload.hr_prompt = '';
+          payload.hr_negative_prompt = '';
+        }
+
+        // ADetailer config (Soporte para múltiples pestañas 1st, 2nd, 3rd con prompts propios)
+        if (forgeConfig.adetailerTabs && Array.isArray(forgeConfig.adetailerTabs) && forgeConfig.adetailerTabs.length > 0) {
+          const adArgs: any[] = [
+            true,
+            ...forgeConfig.adetailerTabs.map((t: any) => ({
+              ad_model: t.model,
+              ad_prompt: t.prompt || '',
+              ad_negative_prompt: t.negativePrompt || '',
+              ad_confidence: t.confidence ?? 0.3,
+              ad_denoising_strength: t.denoisingStrength ?? 0.4,
+            })),
+          ];
+          payload.alwayson_scripts = {
+            ADetailer: {
+              args: adArgs,
+            },
+          };
+        } else if (forgeConfig.adetailer_face || forgeConfig.adetailer_hand) {
           const adArgs: any[] = [true];
           if (forgeConfig.adetailer_face) {
             adArgs.push({
@@ -460,33 +524,56 @@ export class DecksService {
           };
         }
 
-        this.logger.log(`[${rendered + 1}/${targetCards.length}] Sending to Forge SD txt2img: "${card.name}"`);
+        this.logger.log(`[${rendered + 1}/${targetCards.length}] Sending to Forge SD txt2img (${batchSize} img/carta): "${card.name}"`);
         const forgeRes = await this.forgeService.txt2img(payload);
 
         if (forgeRes.images && forgeRes.images.length > 0) {
-          const base64Img = forgeRes.images[0];
           let parsedInfo: any = {};
           try {
             parsedInfo = typeof forgeRes.info === 'string' ? JSON.parse(forgeRes.info) : forgeRes.info;
           } catch {}
-          const realSeed = parsedInfo.seed ?? -1;
+          const baseSeed = Number(parsedInfo.seed ?? -1);
 
-          const fileName = `${card.id}_${realSeed}.png`;
-          const filePath = path.join(storageDir, fileName);
-          fs.writeFileSync(filePath, Buffer.from(base64Img, 'base64'));
+          // Procesar todas las imágenes devueltas (batch)
+          for (let imgIdx = 0; imgIdx < forgeRes.images.length; imgIdx++) {
+            const base64Img = forgeRes.images[imgIdx];
+            const currentSeed = baseSeed === -1 ? -1 : baseSeed + imgIdx;
+            const fileName = `${card.id}_${currentSeed}_${imgIdx}.png`;
+            const filePath = path.join(storageDir, fileName);
+            fs.writeFileSync(filePath, Buffer.from(base64Img, 'base64'));
 
-          const relativeImagePath = `/storage/renders/${deckId}/${fileName}`;
+            const relativeImagePath = `/storage/renders/${deckId}/${fileName}`;
 
-          await this.prisma.cardGeneration.update({
-            where: { id: cardGen.id },
-            data: {
-              seed: BigInt(realSeed),
-              imagePath: relativeImagePath,
-              forgePayload: payload,
-              forgeMetadata: parsedInfo,
-              status: GenerationStatus.SUCCESS,
-            },
-          });
+            if (imgIdx === 0) {
+              // Actualizar la generación primaria existente
+              await this.prisma.cardGeneration.update({
+                where: { id: cardGen.id },
+                data: {
+                  seed: BigInt(currentSeed),
+                  imagePath: relativeImagePath,
+                  forgePayload: payload,
+                  forgeMetadata: parsedInfo,
+                  status: GenerationStatus.SUCCESS,
+                  isSelected: true,
+                },
+              });
+            } else {
+              // Crear registros adicionales para las variantes
+              await this.prisma.cardGeneration.create({
+                data: {
+                  cardId: card.id,
+                  danbooruPrompt: cardGen.danbooruPrompt,
+                  negativePrompt: cardGen.negativePrompt,
+                  seed: BigInt(currentSeed),
+                  imagePath: relativeImagePath,
+                  forgePayload: payload,
+                  forgeMetadata: parsedInfo,
+                  status: GenerationStatus.SUCCESS,
+                  isSelected: false,
+                },
+              });
+            }
+          }
 
           await this.prisma.card.update({
             where: { id: card.id },
@@ -494,13 +581,18 @@ export class DecksService {
           });
 
           rendered++;
-          this.logger.log(`Render saved for "${card.name}" -> ${filePath}`);
+          this.logger.log(`Render saved (${forgeRes.images.length} variants) for "${card.name}"`);
         } else {
           this.logger.error(`No images returned from Forge for "${card.name}"`);
           failed++;
         }
       } catch (err: any) {
         this.logger.error(`Forge render error for "${card.name}": ${err.message}`);
+        // Devolver la carta a VLM_PROMPTED para que pueda reintentarse
+        await this.prisma.card.update({
+          where: { id: card.id },
+          data: { status: CardStatus.VLM_PROMPTED },
+        }).catch(() => {}); // silenciar error si la carta ya no existe
         failed++;
       }
     }
@@ -510,6 +602,212 @@ export class DecksService {
       rendered,
       failed,
     };
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Sincronizar / Completar imágenes faltantes de Scryfall
+  // ────────────────────────────────────────────────────────────────────────────
+  async syncScryfall(deckId: string) {
+    const deck = await this.prisma.deck.findUnique({
+      where: { id: deckId },
+      include: {
+        cards: {
+          where: { artCropUrl: null },
+        },
+      },
+    });
+
+    if (!deck) throw new NotFoundException(`Deck with id "${deckId}" not found`);
+
+    // Fetch todas las cartas faltantes en bulk con /cards/collection
+    const oracleNames = deck.cards.map((c) => c.oracleName);
+    const scryfallMap = await this.scryfallService.findByNameBulk(oracleNames);
+
+    let synced = 0;
+    for (const card of deck.cards) {
+      const normalizedName = card.oracleName.split('//')[0].trim().toLowerCase();
+      const scryfallData = scryfallMap.get(normalizedName);
+      if (scryfallData) {
+        const artCropUrl = this.scryfallService.getArtCropUrl(
+          scryfallData,
+          card.dfcFace === 'NONE' ? 'NONE' : card.dfcFace,
+        );
+        if (artCropUrl) {
+          await this.prisma.card.update({
+            where: { id: card.id },
+            data: {
+              artCropUrl,
+              scryfallId: scryfallData.id,
+              typeLine: scryfallData.type_line || card.typeLine,
+              colors: this.scryfallService.getColors(scryfallData),
+            },
+          });
+          synced++;
+        }
+      }
+    }
+
+    return {
+      message: `Sincronización completada. ${synced} cartas actualizadas con Scryfall.`,
+      synced,
+    };
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Control de Calidad: Aprobar Carta
+  // ────────────────────────────────────────────────────────────────────────────
+  async approveCard(cardId: string) {
+    const card = await this.prisma.card.update({
+      where: { id: cardId },
+      data: { status: CardStatus.APPROVED },
+      include: {
+        generations: {
+          orderBy: { createdAt: 'desc' },
+        },
+      },
+    });
+    return card;
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Control de Calidad: Rechazar Carta y Disparar Re-generación
+  // ────────────────────────────────────────────────────────────────────────────
+  async rejectCard(deckId: string, cardId: string) {
+    await this.prisma.card.update({
+      where: { id: cardId },
+      data: { status: CardStatus.REJECTED },
+    });
+
+    // Deseleccionar generaciones previas
+    await this.prisma.cardGeneration.updateMany({
+      where: { cardId },
+      data: { isSelected: false },
+    });
+
+    // Disparar nuevo render para esta carta con nueva semilla
+    return this.renderCards(deckId, [cardId]);
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Control de Calidad: Seleccionar una variante de imagen específica
+  // ────────────────────────────────────────────────────────────────────────────
+  async selectGeneration(cardId: string, generationId: string) {
+    await this.prisma.$transaction([
+      this.prisma.cardGeneration.updateMany({
+        where: { cardId },
+        data: { isSelected: false },
+      }),
+      this.prisma.cardGeneration.update({
+        where: { id: generationId },
+        data: { isSelected: true },
+      }),
+      this.prisma.card.update({
+        where: { id: cardId },
+        data: { status: CardStatus.APPROVED },
+      }),
+    ]);
+
+    return { message: 'Variante seleccionada como activa', generationId };
+  }
+
+  /**
+   * Actualiza el prompt Danbooru de una carta específica.
+   */
+  async updateCardPrompt(cardId: string, danbooruPrompt: string) {
+    const card = await this.prisma.card.findUnique({
+      where: { id: cardId },
+      include: {
+        generations: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
+      },
+    });
+    if (!card) throw new NotFoundException(`Card with id "${cardId}" not found`);
+
+    if (card.generations.length > 0) {
+      await this.prisma.cardGeneration.update({
+        where: { id: card.generations[0].id },
+        data: { danbooruPrompt },
+      });
+    } else {
+      await this.prisma.cardGeneration.create({
+        data: {
+          cardId: card.id,
+          danbooruPrompt,
+          negativePrompt: '',
+          seed: BigInt(-1),
+          forgePayload: {},
+          status: GenerationStatus.QUEUED,
+          isSelected: true,
+        },
+      });
+    }
+
+    if (card.status === CardStatus.PENDING) {
+      await this.prisma.card.update({
+        where: { id: card.id },
+        data: { status: CardStatus.VLM_PROMPTED },
+      });
+    }
+
+    return { message: 'Prompt actualizado correctamente', cardId, danbooruPrompt };
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Actualizar Configuración del Mazo / Preset
+  // ────────────────────────────────────────────────────────────────────────────
+  async updateConfig(
+    deckId: string,
+    dto: {
+      name?: string;
+      vlmMasterPrompt?: string;
+      vlmModel?: any;
+      forgeConfig?: any;
+    },
+  ) {
+    const deck = await this.prisma.deck.update({
+      where: { id: deckId },
+      data: {
+        ...(dto.name ? { name: dto.name } : {}),
+        ...(dto.vlmMasterPrompt ? { vlmMasterPrompt: dto.vlmMasterPrompt } : {}),
+        ...(dto.vlmModel ? { vlmModel: dto.vlmModel } : {}),
+        ...(dto.forgeConfig ? { forgeConfig: dto.forgeConfig } : {}),
+      },
+    });
+    return deck;
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  //  Cancelar procesamiento de una carta
+  // ────────────────────────────────────────────────────────────────────────────
+  async cancelCard(deckId: string, cardId: string) {
+    const card = await this.prisma.card.findUnique({
+      where: { id: cardId },
+    });
+    if (!card || card.deckId !== deckId) {
+      throw new NotFoundException(`Card "${cardId}" not found in deck "${deckId}"`);
+    }
+
+    // Solo se pueden cancelar cartas que están en un estado transitorio
+    const cancellableStatuses: string[] = [
+      CardStatus.PENDING,
+      CardStatus.VLM_PROMPTED,
+      CardStatus.GENERATING,
+    ];
+
+    if (!cancellableStatuses.includes(card.status)) {
+      return { message: `Card "${card.name}" is not in a cancellable state (${card.status})` };
+    }
+
+    // Revertir al estado PENDING para que pueda reprocesarse
+    await this.prisma.card.update({
+      where: { id: cardId },
+      data: { status: CardStatus.PENDING },
+    });
+
+    this.logger.log(`Card "${card.name}" (${cardId}) cancelled and reset to PENDING`);
+    return { message: `Card "${card.name}" cancelled and reset to PENDING`, cardId };
   }
 
   // ────────────────────────────────────────────────────────────────────────────

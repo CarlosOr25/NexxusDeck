@@ -80,6 +80,23 @@ export interface Card {
   };
 }
 
+export interface ADetailerTabConfig {
+  tabIndex: number;
+  model: string;
+  prompt?: string;
+  negativePrompt?: string;
+  confidence?: number;
+  denoisingStrength?: number;
+}
+
+export interface HiresFixConfig {
+  enabled: boolean;
+  upscaler: string;
+  scale: number;
+  steps: number;
+  denoisingStrength: number;
+}
+
 export interface ForgeConfig {
   steps?: number;
   cfg_scale?: number;
@@ -90,6 +107,9 @@ export interface ForgeConfig {
   checkpoint?: string;
   clip_skip?: number;
   negative_prompt?: string;
+  imagesPerCard?: number;
+  hiresFix?: HiresFixConfig;
+  adetailerTabs?: ADetailerTabConfig[];
   adetailer_face?: boolean;
   adetailer_face_model?: string;
   adetailer_face_confidence?: number;

@@ -60,8 +60,24 @@ export class ForgeService {
     parameters: Record<string, unknown>;
   }> {
     const res = await axios.post(`${this.forgeUrl}/sdapi/v1/txt2img`, payload, {
-      timeout: 120000, // 2 minutos máximo por render
+      timeout: 180000, // 3 minutos máximo por render
     });
+    return res.data;
+  }
+
+  /**
+   * Envía una imagen PNG en base64 a Forge SD para extraer todos los metadatos nativos.
+   */
+  async getPngInfo(image: string): Promise<{
+    info: string;
+    items?: Record<string, unknown>;
+    parameters?: Record<string, unknown>;
+  }> {
+    const res = await axios.post(
+      `${this.forgeUrl}/sdapi/v1/png-info`,
+      { image },
+      { timeout: 15000 },
+    );
     return res.data;
   }
 }

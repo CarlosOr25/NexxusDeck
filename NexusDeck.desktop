@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NexusDeck
+GenericName=MTG Proxy Workflow Manager
+Comment=Iniciar servidor y frontend de NexusDeck
+Exec=/home/pc/Documentos/NexusDeck/nexusdeck/start.sh
+Icon=/home/pc/Documentos/NexusDeck/nexusdeck/frontend/public/favicon.svg
+Path=/home/pc/Documentos/NexusDeck/nexusdeck
+Terminal=true
+Categories=Development;Graphics;

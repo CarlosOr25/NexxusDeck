@@ -10,6 +10,11 @@ export default defineConfig({
         target: 'http://localhost:3000',
         changeOrigin: true,
       },
+      // Proxy para servir imágenes de renders y art_crops desde el backend
+      '/storage': {
+        target: 'http://localhost:3000',
+        changeOrigin: true,
+      },
     },
   },
 });

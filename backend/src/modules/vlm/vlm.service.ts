@@ -31,68 +31,101 @@ export class VlmService {
     const apiKey = this.config.get<string>('GEMINI_API_KEY');
     if (!apiKey || apiKey === 'your_gemini_api_key_here') {
       this.logger.warn('⚠️  GEMINI_API_KEY no configurada. VlmService no funcionará.');
+    } else {
+      this.logger.log(`✅ GEMINI_API_KEY cargada (${apiKey.substring(0, 8)}...)`);
     }
     this.genAI = new GoogleGenAI({ apiKey: apiKey ?? '' });
-    this.storagePath = this.config.get<string>('STORAGE_PATH') ?? './storage';
+    // Resolver siempre como ruta absoluta desde la raíz del proyecto
+    const rawPath = this.config.get<string>('STORAGE_PATH') ?? './storage';
+    this.storagePath = path.isAbsolute(rawPath)
+      ? rawPath
+      : path.resolve(process.cwd(), '..', rawPath.replace(/^\.[\\/\\]/, ''));
+    this.logger.log(`VlmService: storage path -> ${this.storagePath}`);
   }
 
   // ────────────────────────────────────────────────────────────────────────────
   //  Crea una sesión de chat con Gemini usando el Prompt Maestro VLM
   //  como System Instructions. Esta sesión mantiene contexto entre cartas.
   // ────────────────────────────────────────────────────────────────────────────
-  createChat(vlmMasterPrompt: string, vlmModelEnum: string) {
-    const modelName = VLM_MODEL_MAP[vlmModelEnum] ?? 'gemini-1.5-pro';
-    this.logger.log(`Creating Gemini chat session with model: ${modelName}`);
-
-    return this.genAI.chats.create({
-      model: modelName,
-      config: {
-        systemInstruction: vlmMasterPrompt,
-      },
-    });
-  }
-
   // ────────────────────────────────────────────────────────────────────────────
-  //  Envía una carta al chat de Gemini (imagen + nombre + tipo)
-  //  y recibe el prompt de Danbooru.
+  //  Envía una carta al endpoint REST de Gemini (imagen + nombre + tipo)
+  //  usando el encabezado oficial X-goog-api-key compatible con claves AQ.
   // ────────────────────────────────────────────────────────────────────────────
   async generateDanbooruPrompt(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    chat: any,
+    chatContext: { vlmMasterPrompt: string; modelName: string },
     cardName: string,
     typeLine: string,
     localImagePath: string,
   ): Promise<DanbooruPromptResult> {
-    // Leer la imagen del arte de la carta y convertir a Base64
+    const rawKey = this.config.get<string>('GEMINI_API_KEY') ?? process.env.GEMINI_API_KEY ?? '';
+    const apiKey = rawKey.replace(/^["']|["']$/g, '').trim();
+    this.logger.log(`Calling Gemini with key: "${apiKey.substring(0, 10)}...${apiKey.substring(apiKey.length - 6)}" (length: ${apiKey.length})`);
+    if (!apiKey || apiKey === 'your_gemini_api_key_here') {
+      throw new Error(
+        'GEMINI_API_KEY no está configurada en el archivo .env. ' +
+        'Obtén una en https://aistudio.google.com/app/apikey',
+      );
+    }
+
     const imageBuffer = fs.readFileSync(localImagePath);
     const base64Image = imageBuffer.toString('base64');
-
-    // Determinar MIME type según la extensión del archivo
     const ext = path.extname(localImagePath).toLowerCase();
     const mimeType = ext === '.png' ? 'image/png' : 'image/jpeg';
 
-    const message = [
-      // Imagen del arte de la carta (art_crop de Scryfall)
-      {
-        inlineData: {
-          mimeType,
-          data: base64Image,
+    const primaryModel = chatContext.modelName || 'gemini-3.5-flash-lite';
+    const fallbackModels = Array.from(
+      new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.6-flash']),
+    );
+
+    const payload = {
+      system_instruction: {
+        parts: [{ text: chatContext.vlmMasterPrompt }],
+      },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inline_data: {
+                mime_type: mimeType,
+                data: base64Image,
+              },
+            },
+            {
+              text: `Carta: "${cardName}"\nTipo: ${typeLine}\n\nGenera el prompt de Danbooru para esta carta.`,
+            },
+          ],
         },
-      },
-      // Texto con el nombre y tipo de la carta
-      {
-        text: `Carta: "${cardName}"\nTipo: ${typeLine}\n\nGenera el prompt de Danbooru para esta carta.`,
-      },
-    ];
+      ],
+    };
 
-    const response = await chat.sendMessage({ message });
-    const rawOutput: string = response.text ?? '';
+    let lastError: Error | null = null;
 
-    // El VLM puede responder con el prompt entre bloques de código markdown.
-    // Limpiamos el output para extraer solo los tags Danbooru.
-    const danbooruPrompt = this.cleanDanbooruPrompt(rawOutput);
+    for (const model of fallbackModels) {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      try {
+        const response = await axios.post(endpoint, payload, {
+          headers: {
+            'Content-Type': 'application/json',
+            'X-goog-api-key': apiKey,
+          },
+          timeout: 25000,
+        });
 
-    return { vlmRawOutput: rawOutput, danbooruPrompt };
+        const rawOutput = response.data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+        const danbooruPrompt = this.cleanDanbooruPrompt(rawOutput);
+
+        return { vlmRawOutput: rawOutput, danbooruPrompt };
+      } catch (err: any) {
+        const status = err.response?.status;
+        this.logger.warn(`Model ${model} returned ${status} (${err.response?.data?.error?.message || err.message}) — trying fallback...`);
+        lastError = err;
+        // Si no es un error de sobrecarga (503/429/404), igual probamos el siguiente
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+
+    throw lastError ?? new Error(`All Gemini models failed for card "${cardName}"`);
   }
 
   // ────────────────────────────────────────────────────────────────────────────

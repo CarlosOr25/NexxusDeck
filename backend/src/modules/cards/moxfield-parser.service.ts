@@ -88,35 +88,39 @@ export class MoxfieldParserService {
       if (fullName.includes(' // ')) {
         const [faceAName, faceBName] = fullName.split(' // ').map((s) => s.trim());
 
-        // Cara A
-        result.push({
-          name: `${faceAName} [A]`,
-          oracleName: faceAName,
-          quantity,
-          isPossiblyDfc: true,
-          isToken: inTokenSection,
-          dfcFace: 'A',
-        });
+        for (let i = 0; i < quantity; i++) {
+          // Cara A
+          result.push({
+            name: `${faceAName} [A]`,
+            oracleName: faceAName,
+            quantity: 1,
+            isPossiblyDfc: true,
+            isToken: inTokenSection,
+            dfcFace: 'A',
+          });
 
-        // Cara B
-        result.push({
-          name: `${faceBName} [B]`,
-          oracleName: faceBName,
-          quantity,
-          isPossiblyDfc: true,
-          isToken: inTokenSection,
-          dfcFace: 'B',
-        });
+          // Cara B
+          result.push({
+            name: `${faceBName} [B]`,
+            oracleName: faceBName,
+            quantity: 1,
+            isPossiblyDfc: true,
+            isToken: inTokenSection,
+            dfcFace: 'B',
+          });
+        }
       } else {
         // ── Carta regular ─────────────────────────────────────────────
-        result.push({
-          name: fullName,
-          oracleName: fullName,
-          quantity,
-          isPossiblyDfc: false,
-          isToken: inTokenSection,
-          dfcFace: 'NONE',
-        });
+        for (let i = 0; i < quantity; i++) {
+          result.push({
+            name: fullName,
+            oracleName: fullName,
+            quantity: 1,
+            isPossiblyDfc: false,
+            isToken: inTokenSection,
+            dfcFace: 'NONE',
+          });
+        }
       }
     }
 

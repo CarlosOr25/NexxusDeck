@@ -1,6 +1,18 @@
+import * as dotenv from 'dotenv';
+import * as path from 'path';
+
+// Forzar la recarga del archivo .env con override: true para evitar que variables previas en la shell interfieran
+dotenv.config({ path: path.resolve(process.cwd(), '.env'), override: true });
+dotenv.config({ path: path.resolve(process.cwd(), '..', '.env'), override: true });
+
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { AppModule } from './app.module';
+
+// ── BigInt JSON serialization support ─────────────────────────────────────
+(BigInt.prototype as any).toJSON = function () {
+  return Number(this);
+};
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);

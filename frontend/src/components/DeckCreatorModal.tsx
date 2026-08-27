@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
-import { X, Wand2, Sparkles, BookOpen, Layers, Settings2, Sliders, ChevronDown, ChevronUp } from 'lucide-react';
+import { X, Wand2, Sparkles, BookOpen, Layers, Settings2, Sliders, ChevronDown, ChevronUp, FileImage } from 'lucide-react';
 import { VlmModel, CreateDeckPayload } from '../types';
+import { PngMetadataModal } from './PngMetadataModal';
+import { ParsedSDMetadata } from '../utils/pngMetadata';
 
 interface DeckCreatorModalProps {
   isOpen: boolean;
@@ -38,20 +40,45 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
   const [rawDecklist, setRawDecklist] = useState('');
   const [loading, setLoading] = useState(false);
   const [showAdvancedForge, setShowAdvancedForge] = useState(false);
+  const [isPngModalOpen, setIsPngModalOpen] = useState(false);
 
   // Forge Settings
   const [steps, setSteps] = useState(28);
   const [cfgScale, setCfgScale] = useState(6.0);
   const [samplerName, setSamplerName] = useState('Euler a');
   const [checkpoint, setCheckpoint] = useState('illustriousXL_v01.safetensors');
+  const [imagesPerCard, setImagesPerCard] = useState(1);
+  const [negativePrompt, setNegativePrompt] = useState('worst quality, low quality, bad anatomy, text, watermark, signature');
   const [adetailerFace, setAdetailerFace] = useState(true);
   const [adetailerHand, setAdetailerHand] = useState(true);
+
+  const [width, setWidth] = useState(896);
+  const [height, setHeight] = useState(1152);
+  const [scheduler, setScheduler] = useState('Automatic');
+  const [hiresFix, setHiresFix] = useState<any>(undefined);
+  const [adetailerTabs, setAdetailerTabs] = useState<any[]>([]);
 
   if (!isOpen) return null;
 
   const lineCount = rawDecklist
     .split('\n')
     .filter((l) => l.trim().length > 0 && !l.trim().startsWith('//')).length;
+
+  const handleApplyPngMetadata = (data: ParsedSDMetadata) => {
+    if (data.negativePrompt) setNegativePrompt(data.negativePrompt);
+    if (data.steps) setSteps(data.steps);
+    if (data.cfgScale) setCfgScale(data.cfgScale);
+    if (data.sampler) setSamplerName(data.sampler);
+    if (data.scheduler) setScheduler(data.scheduler);
+    if (data.width) setWidth(data.width);
+    if (data.height) setHeight(data.height);
+    if (data.model) setCheckpoint(data.model);
+    if (data.hiresFix) setHiresFix(data.hiresFix);
+    if (data.adetailerTabs && data.adetailerTabs.length > 0) setAdetailerTabs(data.adetailerTabs);
+    if (data.adetailerFace !== undefined) setAdetailerFace(data.adetailerFace);
+    if (data.adetailerHand !== undefined) setAdetailerHand(data.adetailerHand);
+    setShowAdvancedForge(true);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,9 +95,14 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
           steps,
           cfg_scale: cfgScale,
           sampler_name: samplerName,
+          scheduler,
           checkpoint,
-          width: 832,
-          height: 1216,
+          imagesPerCard,
+          negative_prompt: negativePrompt,
+          width,
+          height,
+          hiresFix,
+          adetailerTabs,
           adetailer_face: adetailerFace,
           adetailer_face_model: 'face_yolov8n.pt',
           adetailer_face_confidence: 0.3,
@@ -82,7 +114,7 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
       });
       onClose();
     } catch (err: unknown) {
-      alert((err as Error).message || 'Error al crear el mazo');
+      throw err;
     } finally {
       setLoading(false);
     }
@@ -268,6 +300,38 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
             />
           </div>
 
+          {/* Quick Import from PNG Preset */}
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '12px 16px',
+            background: 'rgba(6, 182, 212, 0.08)',
+            border: '1px solid rgba(6, 182, 212, 0.25)',
+            borderRadius: 'var(--radius-md)',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <FileImage size={20} color="var(--accent-cyan)" />
+              <div>
+                <span style={{ fontSize: '0.86rem', fontWeight: 600, color: 'var(--text-main)', display: 'block' }}>
+                  ¿Tienes una imagen PNG de referencia de Forge?
+                </span>
+                <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                  Extrae los parámetros de generación (Prompt, Steps, Sampler, CFG, ADetailer) directamente
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsPngModalOpen(true)}
+              className="btn btn-cyan btn-sm"
+              style={{ fontSize: '0.8rem', padding: '6px 12px' }}
+            >
+              <FileImage size={14} />
+              <span>Cargar desde PNG</span>
+            </button>
+          </div>
+
           {/* Advanced Forge Settings Accordion */}
           <div style={{
             border: '1px solid var(--border-subtle)',
@@ -294,13 +358,28 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Settings2 size={16} color="var(--accent-cyan)" />
-                <span>Parámetros de Forge SD (Illustrious-XL / ADetailer)</span>
+                <span>Parámetros de Forge SD (Illustrious-XL / Variantes / ADetailer)</span>
               </div>
               {showAdvancedForge ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
             </button>
 
             {showAdvancedForge && (
-              <div style={{ padding: '0 16px 16px 16px', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 }}>
+              <div style={{ padding: '0 16px 16px 16px', display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 14 }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: 4 }}>
+                    Imágenes por carta ({imagesPerCard})
+                  </label>
+                  <select
+                    value={imagesPerCard}
+                    onChange={(e) => setImagesPerCard(parseInt(e.target.value, 10))}
+                    style={{ width: '100%', padding: '6px 10px', background: 'var(--bg-app)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', color: '#fff', fontSize: '0.85rem' }}
+                  >
+                    <option value={1}>1 imagen (Rápido)</option>
+                    <option value={2}>2 variantes / carta</option>
+                    <option value={3}>3 variantes / carta</option>
+                    <option value={4}>4 variantes / carta</option>
+                  </select>
+                </div>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: 4 }}>
                     Steps ({steps})
@@ -339,7 +418,18 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
                     style={{ width: '100%', padding: '6px 10px', background: 'var(--bg-app)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)' }}
                   />
                 </div>
-                <div style={{ gridColumn: 'span 3', display: 'flex', gap: 16 }}>
+                <div style={{ gridColumn: 'span 4' }}>
+                  <label style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: 4 }}>
+                    Negative Prompt
+                  </label>
+                  <input
+                    type="text"
+                    value={negativePrompt}
+                    onChange={(e) => setNegativePrompt(e.target.value)}
+                    style={{ width: '100%', padding: '6px 10px', background: 'var(--bg-app)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', fontSize: '0.8rem' }}
+                  />
+                </div>
+                <div style={{ gridColumn: 'span 4', display: 'flex', gap: 20 }}>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.82rem', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
@@ -391,6 +481,13 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
           </div>
         </form>
       </div>
+
+      {/* PNG Metadata Extractor Modal */}
+      <PngMetadataModal
+        isOpen={isPngModalOpen}
+        onClose={() => setIsPngModalOpen(false)}
+        onApplyConfig={handleApplyPngMetadata}
+      />
     </div>
   );
 };
