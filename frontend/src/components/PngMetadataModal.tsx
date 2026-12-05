@@ -1,16 +1,5 @@
 import React, { useState, useRef } from 'react';
-import {
-  X,
-  Upload,
-  Sparkles,
-  Sliders,
-  CheckCircle2,
-  Copy,
-  Check,
-  FileImage,
-  AlertCircle,
-  Cpu,
-} from 'lucide-react';
+import { X, Upload, Check, Copy, AlertCircle, FileImage } from 'lucide-react';
 import { extractPngMetadata, parseSDParameters, ParsedSDMetadata } from '../utils/pngMetadata';
 import { api } from '../services/api';
 
@@ -36,26 +25,22 @@ export const PngMetadataModal: React.FC<PngMetadataModalProps> = ({
 
   const processFile = async (file: File) => {
     if (!file.type.includes('png')) {
-      setErrorMsg('Por favor selecciona una imagen en formato PNG generada por Stable Diffusion o Forge.');
+      setErrorMsg('Selecciona una imagen en formato PNG generada por Stable Diffusion o Forge.');
       return;
     }
 
     setErrorMsg(null);
-    const objectUrl = URL.createObjectURL(file);
-    setImagePreview(objectUrl);
+    setImagePreview(URL.createObjectURL(file));
 
     try {
-      // 1. Convertir a ArrayBuffer y Base64
       const buffer = await file.arrayBuffer();
       const rawText = extractPngMetadata(buffer);
-
       let parsed: ParsedSDMetadata | null = null;
       if (rawText) {
         parsed = parseSDParameters(rawText);
         setSourceEngine('Parser Local PNG');
       }
 
-      // 2. Intentar consultar también el endpoint nativo de Forge SD si está disponible
       try {
         const base64 = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -63,19 +48,14 @@ export const PngMetadataModal: React.FC<PngMetadataModalProps> = ({
           reader.onerror = reject;
           reader.readAsDataURL(file);
         });
-
         const forgeRes = await api.extractForgePngInfo(base64);
         if (forgeRes?.info) {
           const forgeParsed = parseSDParameters(forgeRes.info);
-          parsed = {
-            ...parsed,
-            ...forgeParsed,
-            raw: forgeRes.info,
-          };
+          parsed = { ...parsed, ...forgeParsed, raw: forgeRes.info };
           setSourceEngine('Motor Nativo Forge SD');
         }
       } catch {
-        // Si Forge no está corriendo, continuamos con el parser local
+        // Fallback to local parser
       }
 
       if (!parsed || (!parsed.prompt && !parsed.steps && !parsed.negativePrompt)) {
@@ -93,15 +73,11 @@ export const PngMetadataModal: React.FC<PngMetadataModalProps> = ({
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      processFile(e.dataTransfer.files[0]);
-    }
+    if (e.dataTransfer.files?.[0]) processFile(e.dataTransfer.files[0]);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      processFile(e.target.files[0]);
-    }
+    if (e.target.files?.[0]) processFile(e.target.files[0]);
   };
 
   const copyToClipboard = (text: string, fieldName: string) => {
@@ -120,75 +96,80 @@ export const PngMetadataModal: React.FC<PngMetadataModalProps> = ({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
-        className="glass-panel"
+        className="ivory-panel"
         onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',
-          maxWidth: 860,
+          maxWidth: 780,
           maxHeight: '90vh',
           display: 'flex',
           flexDirection: 'column',
-          border: '1px solid var(--border-bright)',
-          boxShadow: '0 24px 64px rgba(0,0,0,0.8), 0 0 32px rgba(6, 182, 212, 0.15)',
           overflow: 'hidden',
+          boxShadow: '0 28px 64px rgba(0, 0, 0, 0.8)',
         }}
       >
-        {/* Header */}
-        <div style={{
-          padding: '18px 24px',
-          borderBottom: '1px solid var(--border-subtle)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}>
+        <div
+          style={{
+            padding: '20px 24px 16px',
+            borderBottom: '1px solid rgba(20, 19, 17, 0.14)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            gap: 12,
+          }}
+        >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div style={{
-              width: 36,
-              height: 36,
-              borderRadius: 'var(--radius-md)',
-              background: 'rgba(6, 182, 212, 0.15)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--accent-cyan)',
-            }}>
-              <FileImage size={20} />
-            </div>
+            <FileImage size={20} color="var(--accent)" />
             <div>
-              <h3 style={{ fontSize: '1.1rem', fontWeight: 700, margin: 0 }}>
-                Lector de Metadatos PNG (PNG Info Oficial Forge SD)
+              <h3
+                style={{
+                  fontFamily: 'var(--font-display)',
+                  fontSize: 26,
+                  fontWeight: 700,
+                  lineHeight: 1.08,
+                }}
+              >
+                Extractor de Metadatos PNG
               </h3>
-              <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: 0 }}>
-                Extrae exactamente todos los parámetros que Stable Diffusion incrustó en la imagen
+              <p style={{ fontSize: 12.5, color: 'var(--ink-on-ivory-muted)', marginTop: 2 }}>
+                Importa parámetros exactos desde una imagen generada en Forge SD
               </p>
             </div>
           </div>
+
           <button
+            type="button"
             onClick={onClose}
-            style={{ background: 'none', border: 'none', color: 'var(--text-dim)', cursor: 'pointer' }}
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 6,
+              border: '1px solid rgba(20, 19, 17, 0.22)',
+              background: 'transparent',
+              color: 'var(--ink-on-ivory)',
+              display: 'grid',
+              placeItems: 'center',
+              cursor: 'pointer',
+            }}
+            aria-label="Cerrar"
           >
-            <X size={20} />
+            <X size={16} />
           </button>
         </div>
 
-        {/* Body */}
-        <div style={{ padding: 24, overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: 20 }}>
-          {/* Dropzone */}
+        <div style={{ padding: 24, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div
             onDragOver={(e) => e.preventDefault()}
             onDrop={handleDrop}
             onClick={() => fileInputRef.current?.click()}
             style={{
-              border: '2px dashed var(--border-bright)',
-              borderRadius: 'var(--radius-lg)',
-              padding: '24px 20px',
+              border: '1.5px dashed rgba(20, 19, 17, 0.34)',
+              borderRadius: 6,
+              padding: '22px 18px',
               textAlign: 'center',
               cursor: 'pointer',
-              background: 'rgba(15, 23, 42, 0.5)',
-              transition: 'all 0.2s ease',
+              background: 'rgba(20, 19, 17, 0.04)',
             }}
-            onMouseEnter={(e) => (e.currentTarget.style.borderColor = 'var(--accent-cyan)')}
-            onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'var(--border-bright)')}
           >
             <input
               type="file"
@@ -197,281 +178,153 @@ export const PngMetadataModal: React.FC<PngMetadataModalProps> = ({
               accept="image/png"
               style={{ display: 'none' }}
             />
-            <Upload size={32} color="var(--accent-cyan)" style={{ margin: '0 auto 8px auto' }} />
-            <p style={{ fontSize: '0.94rem', fontWeight: 600, color: 'var(--text-main)', marginBottom: 4 }}>
-              Arrastra o haz clic para subir tu imagen PNG
-            </p>
-            <p style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>
-              Lee parámetros de Forge, Automatic1111, Illustrious-XL y ComfyUI
-            </p>
+            <Upload size={24} color="var(--accent)" style={{ margin: '0 auto 6px' }} />
+            <strong style={{ display: 'block', fontSize: 13.5 }}>
+              Arrastra un archivo PNG aquí o haz clic para seleccionar
+            </strong>
+            <span style={{ fontSize: 12, color: 'var(--ink-on-ivory-muted)' }}>
+              Lee Steps, CFG Scale, Sampler, Scheduler, Hires. Fix y ADetailer
+            </span>
           </div>
 
           {errorMsg && (
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '12px 16px',
-              background: 'rgba(244, 63, 94, 0.1)',
-              border: '1px solid rgba(244, 63, 94, 0.3)',
-              borderRadius: 'var(--radius-md)',
-              color: '#fda4af',
-              fontSize: '0.84rem',
-            }}>
-              <AlertCircle size={16} />
+            <div
+              style={{
+                padding: '10px 14px',
+                borderRadius: 6,
+                background: 'rgba(184, 56, 71, 0.12)',
+                border: '1px solid rgba(184, 56, 71, 0.35)',
+                color: 'var(--danger)',
+                fontSize: 12.5,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <AlertCircle size={15} />
               <span>{errorMsg}</span>
             </div>
           )}
 
-          {/* Results View */}
           {parsedData && (
-            <div style={{
-              display: 'grid',
-              gridTemplateColumns: imagePreview ? '240px 1fr' : '1fr',
-              gap: 20,
-              background: 'rgba(17, 24, 39, 0.8)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: 'var(--radius-lg)',
-              padding: 20,
-            }}>
-              {/* Image Preview */}
-              {imagePreview && (
-                <div>
-                  <div style={{
-                    width: '100%',
-                    aspectRatio: '832/1216',
-                    borderRadius: 'var(--radius-md)',
-                    overflow: 'hidden',
-                    background: '#000',
-                    border: '1px solid var(--border-subtle)',
-                  }}>
-                    <img
-                      src={imagePreview}
-                      alt="Metadata Preview"
-                      style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                    />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>Parámetros detectados</span>
+                <span
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 11,
+                    padding: '3px 8px',
+                    borderRadius: 4,
+                    background: 'var(--ink-on-ivory)',
+                    color: 'var(--ivory-sheet)',
+                  }}
+                >
+                  {sourceEngine}
+                </span>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+                {[
+                  { label: 'Sampler', value: parsedData.sampler || '—' },
+                  { label: 'Steps / CFG', value: `${parsedData.steps ?? '—'} · ${parsedData.cfgScale ?? '—'}` },
+                  { label: 'Resolución', value: parsedData.width && parsedData.height ? `${parsedData.width} × ${parsedData.height}` : '—' },
+                  { label: 'Modelo', value: parsedData.model || '—' },
+                ].map((kv) => (
+                  <div
+                    key={kv.label}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 5,
+                      background: 'rgba(20, 19, 17, 0.06)',
+                    }}
+                  >
+                    <small style={{ display: 'block', fontSize: 11, color: 'var(--ink-on-ivory-muted)' }}>
+                      {kv.label}
+                    </small>
+                    <strong
+                      style={{
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 12,
+                        display: 'block',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {kv.value}
+                    </strong>
                   </div>
-                  <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center' }}>
-                    <span style={{ fontSize: '0.7rem', padding: '2px 8px', background: 'rgba(6, 182, 212, 0.15)', color: 'var(--accent-cyan)', borderRadius: 4, fontWeight: 600 }}>
-                      ⚡ {sourceEngine}
-                    </span>
-                    {parsedData.model && (
-                      <span style={{ fontSize: '0.74rem', color: 'var(--text-main)', fontWeight: 600, textAlign: 'center', wordBreak: 'break-all' }}>
-                        {parsedData.model} {parsedData.modelHash ? `[${parsedData.modelHash}]` : ''}
-                      </span>
-                    )}
+                ))}
+              </div>
+
+              {parsedData.negativePrompt && (
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                    <small style={{ fontWeight: 600, color: 'var(--ink-on-ivory-muted)' }}>Negative Prompt</small>
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(parsedData.negativePrompt!, 'neg')}
+                      className="btn btn-ivory-outline btn-sm"
+                    >
+                      {copiedField === 'neg' ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedField === 'neg' ? 'Copiado' : 'Copiar'}</span>
+                    </button>
+                  </div>
+                  <div
+                    style={{
+                      padding: 10,
+                      borderRadius: 5,
+                      background: 'rgba(255, 255, 255, 0.5)',
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 11.5,
+                      maxHeight: 80,
+                      overflowY: 'auto',
+                    }}
+                  >
+                    {parsedData.negativePrompt}
                   </div>
                 </div>
               )}
 
-              {/* Parameters List */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                {/* Prompt Explicación */}
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                    <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                      Prompt Original de la Imagen
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => copyToClipboard(parsedData.prompt, 'prompt')}
-                      style={{ background: 'none', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: 4 }}
-                    >
-                      {copiedField === 'prompt' ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
-                      <span>{copiedField === 'prompt' ? 'Copiado' : 'Copiar'}</span>
-                    </button>
-                  </div>
-                  <div style={{
-                    background: 'var(--bg-app)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '8px 12px',
-                    fontSize: '0.78rem',
-                    color: 'var(--text-dim)',
-                    maxHeight: 70,
-                    overflowY: 'auto',
-                    fontFamily: 'var(--font-mono)',
-                    lineHeight: 1.4,
-                  }}>
-                    {parsedData.prompt || '(Sin prompt de texto)'}
-                  </div>
-                  <div style={{
-                    fontSize: '0.72rem',
-                    color: '#67e8f9',
-                    background: 'rgba(6, 182, 212, 0.08)',
-                    border: '1px solid rgba(6, 182, 212, 0.2)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '6px 10px',
-                    marginTop: 6,
-                    lineHeight: 1.3,
-                  }}>
-                    ✨ <b>Nota de Reemplazo:</b> Al renderizar las cartas, este prompt estático será <b>reemplazado automáticamente</b> por el prompt Danbooru que Gemini genere para cada carta individual. Se conservará el <b>Negative Prompt</b> y toda la configuración técnica de abajo.
-                  </div>
+              {imagePreview && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <img
+                    src={imagePreview}
+                    alt="PNG Preview"
+                    style={{ width: 52, height: 72, objectFit: 'cover', borderRadius: 4 }}
+                  />
+                  <span style={{ fontSize: 12, color: 'var(--ink-on-ivory-muted)' }}>
+                    Haz clic en «Aplicar al Mazo» para guardar estos parámetros en Forge SD.
+                  </span>
                 </div>
-
-                {/* Negative Prompt */}
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                    <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                      Negative Prompt (Se aplicará a Forge SD)
-                    </span>
-                    {parsedData.negativePrompt && (
-                      <button
-                        type="button"
-                        onClick={() => copyToClipboard(parsedData.negativePrompt, 'neg')}
-                        style={{ background: 'none', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: 4 }}
-                      >
-                        {copiedField === 'neg' ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
-                        <span>{copiedField === 'neg' ? 'Copiado' : 'Copiar'}</span>
-                      </button>
-                    )}
-                  </div>
-                  <div style={{
-                    background: 'var(--bg-app)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '8px 12px',
-                    fontSize: '0.78rem',
-                    color: '#fda4af',
-                    maxHeight: 70,
-                    overflowY: 'auto',
-                    fontFamily: 'var(--font-mono)',
-                    lineHeight: 1.4,
-                  }}>
-                    {parsedData.negativePrompt || '(Sin negative prompt)'}
-                  </div>
-                </div>
-
-                {/* Technical Settings Grid */}
-                <div style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(3, 1fr)',
-                  gap: 10,
-                  paddingTop: 10,
-                  borderTop: '1px solid var(--border-subtle)',
-                }}>
-                  <div style={{ background: 'rgba(255,255,255,0.03)', padding: '6px 10px', borderRadius: 4 }}>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>Steps</div>
-                    <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--text-main)' }}>{parsedData.steps !== undefined ? parsedData.steps : 'N/A'}</div>
-                  </div>
-                  <div style={{ background: 'rgba(255,255,255,0.03)', padding: '6px 10px', borderRadius: 4 }}>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>CFG Scale</div>
-                    <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--text-main)' }}>{parsedData.cfgScale !== undefined ? parsedData.cfgScale : 'N/A'}</div>
-                  </div>
-                  <div style={{ background: 'rgba(255,255,255,0.03)', padding: '6px 10px', borderRadius: 4 }}>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>Sampler</div>
-                    <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--text-main)' }}>{parsedData.sampler || 'N/A'}</div>
-                  </div>
-                  <div style={{ background: 'rgba(255,255,255,0.03)', padding: '6px 10px', borderRadius: 4 }}>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>Scheduler</div>
-                    <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--text-main)' }}>{parsedData.scheduler || 'N/A'}</div>
-                  </div>
-                  <div style={{ background: 'rgba(255,255,255,0.03)', padding: '6px 10px', borderRadius: 4 }}>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>Dimensiones Base</div>
-                    <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--text-main)' }}>{parsedData.width && parsedData.height ? `${parsedData.width}x${parsedData.height}` : 'N/A'}</div>
-                  </div>
-                  <div style={{ background: 'rgba(255,255,255,0.03)', padding: '6px 10px', borderRadius: 4 }}>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>Semilla (Seed)</div>
-                    <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#10b981' }}>-1 (Siempre Aleatoria)</div>
-                  </div>
-                </div>
-
-                {/* Hires. fix box if enabled */}
-                {parsedData.hiresFix?.enabled && (
-                  <div style={{
-                    background: 'rgba(139, 92, 246, 0.08)',
-                    border: '1px solid rgba(139, 92, 246, 0.3)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '10px 12px',
-                  }}>
-                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: '#c4b5fd', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span>🔍 Hires. fix (Escalado de Alta Resolución Activo)</span>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, fontSize: '0.74rem' }}>
-                      <div>Upscaler: <b>{parsedData.hiresFix.upscaler}</b></div>
-                      <div>Escala: <b>{parsedData.hiresFix.scale}x</b></div>
-                      <div>Pasos Hires: <b>{parsedData.hiresFix.steps}</b></div>
-                      <div>Denoising: <b>{parsedData.hiresFix.denoisingStrength}</b></div>
-                    </div>
-                  </div>
-                )}
-
-                {/* ADetailer tabs list */}
-                {parsedData.adetailerTabs && parsedData.adetailerTabs.length > 0 && (
-                  <div style={{
-                    background: 'rgba(6, 182, 212, 0.06)',
-                    border: '1px solid rgba(6, 182, 212, 0.25)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '10px 12px',
-                  }}>
-                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--accent-cyan)', marginBottom: 8 }}>
-                      🎯 ADetailer Activo ({parsedData.adetailerTabs.length} pestañas / detectores):
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      {parsedData.adetailerTabs.map((tab) => (
-                        <div
-                          key={tab.tabIndex}
-                          style={{
-                            background: 'rgba(0,0,0,0.3)',
-                            padding: '6px 10px',
-                            borderRadius: 4,
-                            fontSize: '0.74rem',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 2,
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <span style={{ fontWeight: 700, color: '#fff' }}>
-                              Pestaña {tab.tabIndex}: <span style={{ color: 'var(--accent-cyan)' }}>{tab.model}</span>
-                            </span>
-                            <span style={{ color: 'var(--text-dim)', fontSize: '0.7rem' }}>
-                              Conf: {tab.confidence} | Denoise: {tab.denoisingStrength}
-                            </span>
-                          </div>
-                          {tab.prompt && (
-                            <div style={{ color: '#c4b5fd', fontSize: '0.7rem' }}>
-                              <b>Prompt:</b> {tab.prompt}
-                            </div>
-                          )}
-                          {tab.negativePrompt && (
-                            <div style={{ color: '#fda4af', fontSize: '0.7rem' }}>
-                              <b>Neg:</b> {tab.negativePrompt}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Footer */}
-        <div style={{
-          padding: '16px 24px',
-          borderTop: '1px solid var(--border-subtle)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-        }}>
-          <span style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>
-            Los parámetros técnicos y el Negative Prompt se transferirán a Forge SD.
-          </span>
-          <div style={{ display: 'flex', gap: 10 }}>
-            <button onClick={onClose} className="btn btn-secondary">
-              Cancelar
+        <div
+          style={{
+            padding: '14px 24px 20px',
+            borderTop: '1px solid rgba(20, 19, 17, 0.14)',
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: 10,
+          }}
+        >
+          <button type="button" onClick={onClose} className="btn btn-ivory-outline">
+            Cancelar
+          </button>
+          {onApplyConfig && (
+            <button
+              type="button"
+              onClick={handleApply}
+              disabled={!parsedData}
+              className="btn btn-accent"
+            >
+              Aplicar al Mazo
             </button>
-            {parsedData && onApplyConfig && (
-              <button onClick={handleApply} className="btn btn-primary">
-                <CheckCircle2 size={16} />
-                <span>Aplicar Parámetros a Forge SD</span>
-              </button>
-            )}
-          </div>
+          )}
         </div>
       </div>
     </div>

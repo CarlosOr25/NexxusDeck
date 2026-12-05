@@ -1,5 +1,6 @@
 import * as dotenv from 'dotenv';
 import * as path from 'path';
+import { static as serveStatic } from 'express';
 
 // Forzar la recarga del archivo .env con override: true para evitar que variables previas en la shell interfieran
 dotenv.config({ path: path.resolve(process.cwd(), '.env'), override: true });
@@ -34,9 +35,12 @@ async function bootstrap(): Promise<void> {
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
   });
 
-  // ── Serve Storage Files Statically ───────────────────────────────────────
-  const storageDir = require('path').join(process.cwd(), '..', 'storage');
-  app.use('/storage', require('express').static(storageDir));
+  // ── Serve Storage Files Statically ──────────────────────────────────
+  const rawStoragePath = process.env.STORAGE_PATH ?? './storage';
+  const storageDir = path.isAbsolute(rawStoragePath)
+    ? rawStoragePath
+    : path.resolve(process.cwd(), '..', rawStoragePath.replace(/^\.[\/\\]/, ''));
+  app.use('/storage', serveStatic(storageDir));
 
   // ── Global Prefix ──────────────────────────────────────────────────────
   app.setGlobalPrefix('api/v1');

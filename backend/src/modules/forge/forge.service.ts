@@ -45,7 +45,7 @@ export class ForgeService {
           };
         }
       } catch {
-        return { online: false, apiEnabled: false, message: 'Forge no está corriendo en 127.0.0.1:7860' };
+        return { online: false, apiEnabled: false, message: `Forge no está corriendo en ${this.forgeUrl}` };
       }
     }
     return { online: false, apiEnabled: false };
@@ -60,9 +60,35 @@ export class ForgeService {
     parameters: Record<string, unknown>;
   }> {
     const res = await axios.post(`${this.forgeUrl}/sdapi/v1/txt2img`, payload, {
-      timeout: 180000, // 3 minutos máximo por render
+      timeout: 600000, // 10 minutos máximo por render (permite warmup/compile + batch + detailers)
     });
     return res.data;
+  }
+
+  /**
+   * Envía una señal de interrupción inmediata a Forge SD para abortar la generación en GPU.
+   */
+  async interrupt(): Promise<{ success: boolean }> {
+    try {
+      await axios.post(`${this.forgeUrl}/sdapi/v1/interrupt`, {}, { timeout: 3000 });
+      this.logger.log('Señal de interrupción /sdapi/v1/interrupt enviada con éxito a Forge SD');
+      return { success: true };
+    } catch (err) {
+      this.logger.warn(`No se pudo enviar interrupción a Forge: ${String(err)}`);
+      return { success: false };
+    }
+  }
+
+  /**
+   * Salta el paso o imagen actual en Forge.
+   */
+  async skip(): Promise<{ success: boolean }> {
+    try {
+      await axios.post(`${this.forgeUrl}/sdapi/v1/skip`, {}, { timeout: 3000 });
+      return { success: true };
+    } catch (err) {
+      return { success: false };
+    }
   }
 
   /**

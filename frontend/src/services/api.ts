@@ -1,4 +1,4 @@
-import { Deck, CreateDeckPayload } from '../types';
+import { Deck, CreateDeckPayload, DeckQueueState } from '../types';
 
 const API_BASE = '/api/v1';
 
@@ -29,6 +29,25 @@ export const api = {
     return res.json();
   },
 
+  async importMoxfieldDeck(url: string): Promise<{
+    name: string;
+    cardCount: number;
+    rawDecklist: string;
+    commanders: string[];
+    tokensCount: number;
+  }> {
+    const res = await fetch(`${API_BASE}/decks/import-moxfield`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Error al importar desde Moxfield');
+    }
+    return res.json();
+  },
+
   async deleteDeck(id: string): Promise<void> {
     const res = await fetch(`${API_BASE}/decks/${id}`, {
       method: 'DELETE',
@@ -37,16 +56,31 @@ export const api = {
   },
 
   // ── VLM Prompting ───────────────────────────────────────────────────────
-  async generatePrompts(deckId: string, cardIds?: string[]): Promise<{
+  async generatePrompts(
+    deckId: string,
+    cardIds?: string[],
+    autoRender = false,
+  ): Promise<{
     message: string;
-    processed: number;
-    failed: number;
-    deckStatus: string;
+    started?: boolean;
+    queuedCount?: number;
+    prePromptedQueued?: number;
+    autoRender?: boolean;
+    processed?: number;
+    failed?: number;
+    deckStatus?: string;
+    quotaExceeded?: boolean;
+    currentModel?: string;
+    queueState?: DeckQueueState;
   }> {
+    const body: Record<string, unknown> = {};
+    if (cardIds && cardIds.length > 0) body.cardIds = cardIds;
+    if (autoRender) body.autoRender = true;
+
     const res = await fetch(`${API_BASE}/decks/${deckId}/generate-prompts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(cardIds && cardIds.length > 0 ? { cardIds } : {}),
+      body: JSON.stringify(body),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -58,8 +92,11 @@ export const api = {
   // ── Forge SD Rendering ────────────────────────────────────────────────
   async renderCards(deckId: string, cardIds?: string[]): Promise<{
     message: string;
+    started?: boolean;
+    queuedCount?: number;
     rendered: number;
     failed: number;
+    queueState?: DeckQueueState;
   }> {
     const res = await fetch(`${API_BASE}/decks/${deckId}/render`, {
       method: 'POST',
@@ -108,6 +145,17 @@ export const api = {
     if (!res.ok) throw new Error('Error al seleccionar la variante');
   },
 
+  async cancelDeck(
+    deckId: string,
+    scope: 'all' | 'prompts' | 'render' = 'all',
+  ): Promise<{ message: string; scope?: string; queueState?: DeckQueueState }> {
+    const res = await fetch(`${API_BASE}/decks/${deckId}/cancel?scope=${scope}`, {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error('Error al cancelar el procesamiento del mazo');
+    return res.json();
+  },
+
   async cancelCard(deckId: string, cardId: string): Promise<{ message: string; cardId: string }> {
     const res = await fetch(`${API_BASE}/decks/${deckId}/cards/${cardId}/cancel`, {
       method: 'POST',
@@ -125,17 +173,71 @@ export const api = {
     if (!res.ok) throw new Error('Error al guardar el prompt de la carta');
   },
 
+  async updateCardDirective(cardId: string, customDirective: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/decks/cards/${cardId}/directive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customDirective }),
+    });
+    if (!res.ok) throw new Error('Error al guardar la indicación personalizada');
+  },
+
   // ── Update Deck Config ─────────────────────────────────────────────────
   async updateDeckConfig(
     deckId: string,
     data: { forgeConfig?: any; vlmMasterPrompt?: string; vlmModel?: any; name?: string },
   ): Promise<Deck> {
     const res = await fetch(`${API_BASE}/decks/${deckId}/config`, {
-      method: 'POST',
+      method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
     if (!res.ok) throw new Error('Error al actualizar la configuración del mazo');
+    return res.json();
+  },
+
+  // ── Deletions & Cleanups ────────────────────────────────────────────────
+  async deleteGeneration(generationId: string): Promise<{ message: string; generationId: string; cardId: string }> {
+    const res = await fetch(`${API_BASE}/decks/generations/${generationId}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) throw new Error('Error al borrar la variante');
+    return res.json();
+  },
+
+  async clearCardRenders(cardId: string): Promise<{ message: string; cardId: string }> {
+    const res = await fetch(`${API_BASE}/decks/cards/${cardId}/renders`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) throw new Error('Error al borrar los renders de la carta');
+    return res.json();
+  },
+
+  async clearDeckRenders(deckId: string, cardIds?: string[]): Promise<{ message: string; clearedCount: number }> {
+    const res = await fetch(`${API_BASE}/decks/${deckId}/clear-renders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cardIds && cardIds.length > 0 ? { cardIds } : {}),
+    });
+    if (!res.ok) throw new Error('Error al borrar los renders del mazo');
+    return res.json();
+  },
+
+  async clearCardPrompts(cardId: string): Promise<{ message: string; cardId: string }> {
+    const res = await fetch(`${API_BASE}/decks/cards/${cardId}/prompts`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) throw new Error('Error al borrar el prompt de la carta');
+    return res.json();
+  },
+
+  async clearDeckPrompts(deckId: string, cardIds?: string[]): Promise<{ message: string; clearedCount: number }> {
+    const res = await fetch(`${API_BASE}/decks/${deckId}/clear-prompts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cardIds && cardIds.length > 0 ? { cardIds } : {}),
+    });
+    if (!res.ok) throw new Error('Error al borrar los prompts del mazo');
     return res.json();
   },
 
@@ -172,6 +274,20 @@ export const api = {
     });
     if (!res.ok) {
       throw new Error('No se pudo extraer metadatos de Forge SD');
+    }
+    return res.json();
+  },
+
+  // ── Tokens ────────────────────────────────────────────────────────────
+  async addTokensToDeck(deckId: string, tokensList: string): Promise<{ message: string; addedCount: number }> {
+    const res = await fetch(`${API_BASE}/decks/${deckId}/add-tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tokensList }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Error al añadir tokens al mazo');
     }
     return res.json();
   },

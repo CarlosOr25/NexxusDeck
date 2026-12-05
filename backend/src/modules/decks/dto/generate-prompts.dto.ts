@@ -1,4 +1,4 @@
-import { IsArray, IsOptional, IsUUID } from 'class-validator';
+import { IsArray, IsBoolean, IsOptional, IsUUID } from 'class-validator';
 
 export class GeneratePromptsDto {
   /**
@@ -9,4 +9,12 @@ export class GeneratePromptsDto {
   @IsOptional()
   @IsUUID('4', { each: true, message: 'Cada cardId debe ser un UUID válido' })
   cardIds?: string[];
+
+  /**
+   * Modo Pipeline: si es true, cada carta cuyo prompt termine en Gemini
+   * se encola automáticamente en Forge SD para renderizar en paralelo.
+   */
+  @IsBoolean()
+  @IsOptional()
+  autoRender?: boolean;
 }

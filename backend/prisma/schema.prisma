@@ -31,9 +31,13 @@ enum DeckStatus {
 }
 
 enum VlmModel {
-  GEMINI_3_6_FLASH      // Recomendado: alta velocidad y calidad
-  GEMINI_3_5_FLASH_LITE // Ultra rápido
-  GEMINI_3_1_PRO        // Razonamiento profundo
+  GEMINI_4_HYDROGEN     // Gemini 4 Hydrogen: alta eficiencia, baja latencia y costo
+  GEMINI_4_NEON         // Gemini 4 Neon: equilibrio velocidad y alta calidad
+  GEMINI_4_CARBON       // Gemini 4 Carbon: razonamiento avanzado y visión frontier
+  GEMINI_4_ARGON        // Gemini 4 Argon: flagship máximo razonamiento
+  GEMINI_3_6_FLASH      // Gemini 3.8 Flash
+  GEMINI_3_5_FLASH_LITE // Gemini 2.5 Flash Lite
+  GEMINI_3_1_PRO        // Gemini 2.5 Pro
   GEMINI_2_0_FLASH
   GEMINI_1_5_PRO
   GEMINI_2_0_PRO
@@ -131,10 +135,11 @@ model Card {
   cardType   CardType @map("card_type")
   colors     String[] /// Colores WUBRG del JSON de Scryfall
 
-  // ── DFC & Token Flags ──────────────────────────────────────────────────
-  isDfc   Boolean @default(false) @map("is_dfc")
-  dfcFace DfcFace @default(NONE)  @map("dfc_face")
-  isToken Boolean @default(false) @map("is_token")
+  // ── DFC & Token & Commander Flags ─────────────────────────────────────
+  isDfc       Boolean @default(false) @map("is_dfc")
+  dfcFace     DfcFace @default(NONE)  @map("dfc_face")
+  isToken     Boolean @default(false) @map("is_token")
+  isCommander Boolean @default(false) @map("is_commander")
 
   // ── Proxyshop Ordering ─────────────────────────────────────────────────
   /// Secuencia de exportación estricta:
@@ -146,6 +151,10 @@ model Card {
   artCropUrl       String? @map("art_crop_url")       @db.Text
   /// Ruta local de la imagen descargada de Scryfall (se envía al VLM)
   localArtCropPath String? @map("local_art_crop_path") @db.Text
+
+  // ── Custom User Directives ───────────────────────────────────────────
+  /// Indicación o instrucción personalizada del usuario para el VLM (Gemini) para esta carta
+  customDirective  String? @map("custom_directive")   @db.Text
 
   // ── Status ─────────────────────────────────────────────────────────────
   status CardStatus @default(PENDING)

@@ -28,12 +28,28 @@ export class CreateDeckDto {
   vlmModel?: VlmModel;
 
   /**
-   * Texto pegado directamente desde Moxfield.
+   * Enlace opcional de Moxfield para importar el mazo directamente
+   * Ej: "https://www.moxfield.com/decks/vq0f9UUzvUqPX4aOF7wrZw"
+   */
+  @IsString()
+  @IsOptional()
+  moxfieldUrl?: string;
+
+  /**
+   * Texto pegado directamente desde Moxfield (opcional si se pasa moxfieldUrl).
    * Ej: "1 Sol Ring\n1 Delver of Secrets\n4 Island"
    */
   @IsString()
-  @IsNotEmpty()
-  rawDecklist: string;
+  @IsOptional()
+  rawDecklist?: string;
+
+  /**
+   * Lista personalizada de tokens con sus cantidades y nombres exactos.
+   * Ej: "1 Ape Villain [TMSC] {10}\n5 Copy [TMSC] {1}"
+   */
+  @IsString()
+  @IsOptional()
+  tokensList?: string;
 
   /**
    * Configuración de Forge SD: steps, cfg_scale, sampler_name,

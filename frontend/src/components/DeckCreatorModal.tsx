@@ -1,8 +1,17 @@
 import React, { useState } from 'react';
-import { X, Wand2, Sparkles, BookOpen, Layers, Settings2, Sliders, ChevronDown, ChevronUp, FileImage } from 'lucide-react';
-import { VlmModel, CreateDeckPayload } from '../types';
+import {
+  X,
+  FileImage,
+  RefreshCw,
+  ChevronDown,
+  ChevronUp,
+  Check,
+  AlertCircle,
+} from 'lucide-react';
+import { VlmModel, VLM_MODEL_OPTIONS, CreateDeckPayload, MoxfieldImportPreview } from '../types';
 import { PngMetadataModal } from './PngMetadataModal';
 import { ParsedSDMetadata } from '../utils/pngMetadata';
+import { api } from '../services/api';
 
 interface DeckCreatorModalProps {
   isOpen: boolean;
@@ -10,34 +19,21 @@ interface DeckCreatorModalProps {
   onSubmit: (payload: CreateDeckPayload) => Promise<void>;
 }
 
-const THEME_PRESETS = [
-  {
-    name: 'Arabian Belly Dancers',
-    prompt: 'You are an MTG Danbooru prompt generator. Style: arabian belly dancer, harem outfit, ornate gold jewelry, vibrant atmospheric lighting, (cowboy shot:1.2), 1girl, solo. Generate descriptive tags for action, angle, expressions and lighting matching this theme. Avoid watermark, text, signature.',
-  },
-  {
-    name: 'Anime Cyberpunk',
-    prompt: 'You are an MTG Danbooru prompt generator. Style: anime cyberpunk aesthetic, neon lights, futuristic armor accents, glowing circuit lines, (cowboy shot:1.2), dynamic pose. Generate high quality anime Danbooru tags. Avoid watermark, text, signature, low quality.',
-  },
-  {
-    name: 'Gothic Vampire',
-    prompt: 'You are an MTG Danbooru prompt generator. Style: gothic vampire dark fantasy, victorian lace, dark crimson and black palette, moonlight, (cowboy shot:1.2), pale skin, fangs, mysterious expression. Generate atmospheric Danbooru tags.',
-  },
-  {
-    name: 'Aquatic Merfolk',
-    prompt: 'You are an MTG Danbooru prompt generator. Style: ethereal aquatic fantasy, ocean background, blue skin, fin ears, scaled legs, glowing coral, underwater lighting, (cowboy shot:1.2). Avoid fish tail (maintain legs for cowboy shot).',
-  },
-];
-
 export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
   isOpen,
   onClose,
   onSubmit,
 }) => {
   const [name, setName] = useState('');
-  const [vlmMasterPrompt, setVlmMasterPrompt] = useState(THEME_PRESETS[0].prompt);
-  const [vlmModel, setVlmModel] = useState<VlmModel>('GEMINI_3_6_FLASH');
+  const [vlmMasterPrompt, setVlmMasterPrompt] = useState('');
+  const [vlmModel, setVlmModel] = useState<VlmModel>('GEMINI_4_HYDROGEN');
+  const [importMode, setImportMode] = useState<'MOXFIELD_URL' | 'TEXT'>('MOXFIELD_URL');
+  const [moxfieldUrl, setMoxfieldUrl] = useState('');
+  const [isFetchingMoxfield, setIsFetchingMoxfield] = useState(false);
+  const [moxfieldError, setMoxfieldError] = useState<string | null>(null);
+  const [moxfieldPreview, setMoxfieldPreview] = useState<MoxfieldImportPreview | null>(null);
   const [rawDecklist, setRawDecklist] = useState('');
+  const [tokensList, setTokensList] = useState('');
   const [loading, setLoading] = useState(false);
   const [showAdvancedForge, setShowAdvancedForge] = useState(false);
   const [isPngModalOpen, setIsPngModalOpen] = useState(false);
@@ -48,10 +44,11 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
   const [samplerName, setSamplerName] = useState('Euler a');
   const [checkpoint, setCheckpoint] = useState('illustriousXL_v01.safetensors');
   const [imagesPerCard, setImagesPerCard] = useState(1);
-  const [negativePrompt, setNegativePrompt] = useState('worst quality, low quality, bad anatomy, text, watermark, signature');
+  const [negativePrompt, setNegativePrompt] = useState(
+    'worst quality, low quality, bad anatomy, text, watermark, signature',
+  );
   const [adetailerFace, setAdetailerFace] = useState(true);
   const [adetailerHand, setAdetailerHand] = useState(true);
-
   const [width, setWidth] = useState(896);
   const [height, setHeight] = useState(1152);
   const [scheduler, setScheduler] = useState('Automatic');
@@ -63,6 +60,26 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
   const lineCount = rawDecklist
     .split('\n')
     .filter((l) => l.trim().length > 0 && !l.trim().startsWith('//')).length;
+
+  const handleFetchMoxfield = async () => {
+    if (!moxfieldUrl.trim()) return;
+    setIsFetchingMoxfield(true);
+    setMoxfieldError(null);
+    try {
+      const data = await api.importMoxfieldDeck(moxfieldUrl.trim());
+      setMoxfieldPreview(data);
+      if (!name.trim() || name === 'Nuevo Mazo') {
+        setName(data.name);
+      }
+      setRawDecklist(data.rawDecklist);
+    } catch (err: any) {
+      setMoxfieldError(
+        err.message || 'No se pudo cargar el mazo de Moxfield. Verifica que la URL sea pública.',
+      );
+    } finally {
+      setIsFetchingMoxfield(false);
+    }
+  };
 
   const handleApplyPngMetadata = (data: ParsedSDMetadata) => {
     if (data.negativePrompt) setNegativePrompt(data.negativePrompt);
@@ -82,7 +99,12 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !rawDecklist.trim() || !vlmMasterPrompt.trim()) return;
+    if (!name.trim() || !vlmMasterPrompt.trim()) return;
+    if (importMode === 'MOXFIELD_URL' && !moxfieldUrl.trim() && !rawDecklist.trim()) {
+      setMoxfieldError('Pega el enlace de Moxfield y presiona "Importar URL"');
+      return;
+    }
+    if (importMode === 'TEXT' && !rawDecklist.trim()) return;
 
     setLoading(true);
     try {
@@ -90,7 +112,10 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
         name: name.trim(),
         vlmMasterPrompt: vlmMasterPrompt.trim(),
         vlmModel,
-        rawDecklist: rawDecklist.trim(),
+        moxfieldUrl:
+          importMode === 'MOXFIELD_URL' && moxfieldUrl.trim() ? moxfieldUrl.trim() : undefined,
+        rawDecklist: rawDecklist.trim() || undefined,
+        tokensList: tokensList.trim() || undefined,
         forgeConfig: {
           steps,
           cfg_scale: cfgScale,
@@ -113,376 +138,358 @@ export const DeckCreatorModal: React.FC<DeckCreatorModalProps> = ({
         },
       });
       onClose();
-    } catch (err: unknown) {
-      throw err;
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="modal-backdrop">
-      <div
-        className="glass-panel"
-        style={{
-          width: '100%',
-          maxWidth: 780,
-          maxHeight: '90vh',
-          display: 'flex',
-          flexDirection: 'column',
-          boxShadow: '0 24px 48px -12px rgba(0, 0, 0, 0.75), 0 0 32px rgba(139, 92, 246, 0.2)',
-          border: '1px solid var(--border-bright)',
-          overflow: 'hidden',
-        }}
+    <div className="modal-backdrop" onClick={onClose}>
+      <form
+        onSubmit={handleSubmit}
+        onClick={(e) => e.stopPropagation()}
+        className="composer-split"
       >
-        {/* Header */}
-        <div style={{
-          padding: '20px 24px',
-          borderBottom: '1px solid var(--border-subtle)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div style={{
-              width: 32,
-              height: 32,
-              borderRadius: 'var(--radius-md)',
-              background: 'rgba(139, 92, 246, 0.2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}>
-              <Wand2 size={18} color="var(--accent-primary)" />
-            </div>
+        {/* Left: Negro Piano — Moxfield & Decklist */}
+        <section className="composer-piano">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
             <div>
-              <h2 style={{ fontSize: '1.2rem', fontWeight: 700 }}>Crear Nuevo Mazo</h2>
-              <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                Importa tu lista de Moxfield y define las directivas maestras del VLM
+              <h2
+                style={{
+                  fontFamily: 'var(--font-display)',
+                  fontSize: 32,
+                  fontWeight: 700,
+                  lineHeight: 1.05,
+                }}
+              >
+                Nuevo Mazo
+              </h2>
+              <p style={{ fontSize: 13, color: 'var(--ivory-muted)', marginTop: 4 }}>
+                Importa desde Moxfield o pega tu lista de cartas en formato estándar.
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            style={{ background: 'none', border: 'none', color: 'var(--text-dim)', cursor: 'pointer' }}
-          >
-            <X size={20} />
-          </button>
-        </div>
 
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} style={{ overflowY: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 20 }}>
-          {/* Deck Name & Gemini Model */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 220px', gap: 16 }}>
+          <div>
+            <label style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
+              Nombre del proyecto *
+            </label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ej. Toxic Waifus (Ingris Stingerquill)"
+              className="input-dark"
+            />
+          </div>
+
+          {/* Mode Toggle */}
+          <div
+            style={{
+              display: 'inline-flex',
+              background: 'var(--piano-0)',
+              border: '1px solid var(--piano-line)',
+              borderRadius: 6,
+              padding: 3,
+              alignSelf: 'flex-start',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setImportMode('MOXFIELD_URL')}
+              className="btn btn-sm"
+              style={{
+                background: importMode === 'MOXFIELD_URL' ? 'var(--ivory-sheet)' : 'transparent',
+                color: importMode === 'MOXFIELD_URL' ? 'var(--ink-on-ivory)' : 'var(--ivory-muted)',
+                border: 'none',
+              }}
+            >
+              Enlace Moxfield
+            </button>
+            <button
+              type="button"
+              onClick={() => setImportMode('TEXT')}
+              className="btn btn-sm"
+              style={{
+                background: importMode === 'TEXT' ? 'var(--ivory-sheet)' : 'transparent',
+                color: importMode === 'TEXT' ? 'var(--ink-on-ivory)' : 'var(--ivory-muted)',
+                border: 'none',
+              }}
+            >
+              Lista de Texto
+            </button>
+          </div>
+
+          {importMode === 'MOXFIELD_URL' && (
             <div>
-              <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: 6, color: 'var(--text-muted)' }}>
-                Nombre del Mazo *
+              <label style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
+                Enlace de Moxfield
               </label>
-              <input
-                type="text"
-                required
-                placeholder="ej: Arabian Nights Sultanas Commander"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '10px 14px',
-                  background: 'var(--bg-app)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 'var(--radius-md)',
-                  outline: 'none',
-                  fontSize: '0.92rem',
-                }}
-              />
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <input
+                  type="url"
+                  value={moxfieldUrl}
+                  onChange={(e) => setMoxfieldUrl(e.target.value)}
+                  placeholder="https://moxfield.com/decks/..."
+                  className="input-dark"
+                  style={{ flex: '1 1 200px' }}
+                />
+                <button
+                  type="button"
+                  onClick={handleFetchMoxfield}
+                  disabled={isFetchingMoxfield || !moxfieldUrl.trim()}
+                  className="btn btn-secondary"
+                >
+                  {isFetchingMoxfield ? <RefreshCw size={14} className="spin" /> : null}
+                  <span>{isFetchingMoxfield ? 'Cargando...' : 'Importar URL'}</span>
+                </button>
+              </div>
+              {moxfieldError && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    padding: '8px 10px',
+                    borderRadius: 5,
+                    background: 'var(--danger-soft)',
+                    color: '#F2A3AC',
+                    fontSize: 12,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <AlertCircle size={14} />
+                  <span>{moxfieldError}</span>
+                </div>
+              )}
+              {moxfieldPreview && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    padding: '8px 12px',
+                    borderRadius: 5,
+                    background: 'var(--ok-soft)',
+                    color: '#8FD4B2',
+                    fontSize: 12,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <Check size={14} />
+                  <span>
+                    Detectadas {moxfieldPreview.cardCount} cartas
+                    {moxfieldPreview.commanders?.length
+                      ? ` · Comandante: ${moxfieldPreview.commanders[0]}`
+                      : ''}
+                  </span>
+                </div>
+              )}
             </div>
+          )}
+
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+              <label style={{ fontSize: 12.5, fontWeight: 600 }}>Lista de cartas (Decklist)</label>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, color: 'var(--ivory-muted)' }}>
+                {lineCount} líneas
+              </span>
+            </div>
+            <textarea
+              rows={7}
+              value={rawDecklist}
+              onChange={(e) => setRawDecklist(e.target.value)}
+              placeholder={'1 Ingris Stingerquill\n1 Arcane Signet\n1 Deadly Rollick'}
+              className="textarea-dark"
+              style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+            />
+          </div>
+
+          <div>
+            <label style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
+              Tokens adicionales (opcional)
+            </label>
+            <textarea
+              rows={2}
+              value={tokensList}
+              onChange={(e) => setTokensList(e.target.value)}
+              placeholder={'1 Phyrexian Mite\n1 Treasure'}
+              className="textarea-dark"
+              style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+            />
+          </div>
+        </section>
+
+        {/* Right: Marfil Antiguo — VLM Directive & Forge Config */}
+        <section className="composer-ivory">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+            <h2
+              style={{
+                fontFamily: 'var(--font-display)',
+                fontSize: 28,
+                fontWeight: 700,
+                lineHeight: 1.08,
+                color: 'var(--ink-on-ivory)',
+              }}
+            >
+              Dirección Visual y Motor
+            </h2>
+            <button
+              type="button"
+              onClick={onClose}
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 6,
+                border: '1px solid rgba(20, 19, 17, 0.22)',
+                background: 'transparent',
+                color: 'var(--ink-on-ivory)',
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+              }}
+              aria-label="Cerrar"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 130px', gap: 10 }}>
             <div>
-              <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: 6, color: 'var(--text-muted)' }}>
-                Modelo VLM Gemini
+              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
+                Modelo Gemini (VLM)
               </label>
               <select
                 value={vlmModel}
                 onChange={(e) => setVlmModel(e.target.value as VlmModel)}
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  background: 'var(--bg-app)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 'var(--radius-md)',
-                  outline: 'none',
-                  fontSize: '0.88rem',
-                }}
+                className="select-ivory"
               >
-                <option value="GEMINI_3_6_FLASH">Gemini 3.6 Flash (Recomendado)</option>
-                <option value="GEMINI_3_5_FLASH_LITE">Gemini 3.5 Flash Lite</option>
-                <option value="GEMINI_3_1_PRO">Gemini 3.1 Pro (Complejo)</option>
+                {VLM_MODEL_OPTIONS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
+                Variantes
+              </label>
+              <select
+                value={imagesPerCard}
+                onChange={(e) => setImagesPerCard(parseInt(e.target.value, 10))}
+                className="select-ivory"
+              >
+                <option value={1}>1 / carta</option>
+                <option value={2}>2 / carta</option>
+                <option value={3}>3 / carta</option>
+                <option value={4}>4 / carta</option>
               </select>
             </div>
           </div>
 
-          {/* VLM Master Prompt */}
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-              <label style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                Prompt Maestro VLM (System Instructions) *
-              </label>
-              {/* Presets dropdown */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-dim)' }}>Plantilla rápida:</span>
-                {THEME_PRESETS.map((p) => (
-                  <button
-                    key={p.name}
-                    type="button"
-                    onClick={() => setVlmMasterPrompt(p.prompt)}
-                    style={{
-                      padding: '2px 8px',
-                      background: 'rgba(139, 92, 246, 0.15)',
-                      border: '1px solid rgba(139, 92, 246, 0.3)',
-                      borderRadius: 'var(--radius-sm)',
-                      fontSize: '0.72rem',
-                      color: '#c4b5fd',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {p.name.split(' ')[0]}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
+              System Directive (Prompt Maestro) *
+            </label>
             <textarea
+              rows={6}
               required
-              rows={4}
               value={vlmMasterPrompt}
               onChange={(e) => setVlmMasterPrompt(e.target.value)}
-              placeholder="Escribe todas tus directivas temáticas, encuadre (cowboy shot), estilo y tags Danbooru..."
-              style={{
-                width: '100%',
-                padding: '12px 14px',
-                background: 'var(--bg-app)',
-                border: '1px solid var(--border-subtle)',
-                borderRadius: 'var(--radius-md)',
-                outline: 'none',
-                fontSize: '0.86rem',
-                lineHeight: 1.5,
-                resize: 'vertical',
-                fontFamily: 'var(--font-mono)',
-              }}
+              placeholder="Escribe aquí las instrucciones maestras de estilo, composición y tags Danbooru..."
+              className="textarea-ivory"
+              style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
             />
           </div>
 
-          {/* Moxfield Decklist */}
+          {/* PNG Extractor Trigger */}
+          <button
+            type="button"
+            onClick={() => setIsPngModalOpen(true)}
+            style={{
+              border: '1.5px dashed rgba(20, 19, 17, 0.32)',
+              borderRadius: 6,
+              padding: 14,
+              background: 'rgba(20, 19, 17, 0.04)',
+              cursor: 'pointer',
+              textAlign: 'center',
+              color: 'var(--ink-on-ivory)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontWeight: 600, fontSize: 13 }}>
+              <FileImage size={16} />
+              <span>Extraer configuración Forge desde PNG</span>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--ink-on-ivory-muted)', marginTop: 3 }}>
+              Copia Steps ({steps}), CFG ({cfgScale}), Sampler ({samplerName}), Hires. Fix y ADetailer
+            </div>
+          </button>
+
+          {/* Collapsible Advanced Forge */}
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-              <label style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                Lista de Cartas (Formato Moxfield) *
-              </label>
-              <span style={{ fontSize: '0.76rem', color: lineCount > 0 ? 'var(--accent-cyan)' : 'var(--text-dim)', fontWeight: 600 }}>
-                {lineCount > 0 ? `~${lineCount} cartas detectadas` : 'Pega el texto aquí'}
-              </span>
-            </div>
-            <textarea
-              required
-              rows={6}
-              value={rawDecklist}
-              onChange={(e) => setRawDecklist(e.target.value)}
-              placeholder={"1 Sol Ring\n1 Delver of Secrets // Insectile Aberration\n4 Island\nTokens:\n1 Treasure Token"}
-              style={{
-                width: '100%',
-                padding: '12px 14px',
-                background: 'var(--bg-app)',
-                border: '1px solid var(--border-subtle)',
-                borderRadius: 'var(--radius-md)',
-                outline: 'none',
-                fontSize: '0.86rem',
-                lineHeight: 1.5,
-                resize: 'vertical',
-                fontFamily: 'var(--font-mono)',
-              }}
-            />
-          </div>
-
-          {/* Quick Import from PNG Preset */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '12px 16px',
-            background: 'rgba(6, 182, 212, 0.08)',
-            border: '1px solid rgba(6, 182, 212, 0.25)',
-            borderRadius: 'var(--radius-md)',
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <FileImage size={20} color="var(--accent-cyan)" />
-              <div>
-                <span style={{ fontSize: '0.86rem', fontWeight: 600, color: 'var(--text-main)', display: 'block' }}>
-                  ¿Tienes una imagen PNG de referencia de Forge?
-                </span>
-                <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                  Extrae los parámetros de generación (Prompt, Steps, Sampler, CFG, ADetailer) directamente
-                </span>
-              </div>
-            </div>
             <button
               type="button"
-              onClick={() => setIsPngModalOpen(true)}
-              className="btn btn-cyan btn-sm"
-              style={{ fontSize: '0.8rem', padding: '6px 12px' }}
-            >
-              <FileImage size={14} />
-              <span>Cargar desde PNG</span>
-            </button>
-          </div>
-
-          {/* Advanced Forge Settings Accordion */}
-          <div style={{
-            border: '1px solid var(--border-subtle)',
-            borderRadius: 'var(--radius-md)',
-            background: 'rgba(26, 34, 54, 0.4)',
-            overflow: 'hidden',
-          }}>
-            <button
-              type="button"
-              onClick={() => setShowAdvancedForge(!showAdvancedForge)}
+              onClick={() => setShowAdvancedForge((v) => !v)}
               style={{
-                width: '100%',
-                padding: '12px 16px',
-                display: 'flex',
+                display: 'inline-flex',
                 alignItems: 'center',
-                justifyContent: 'space-between',
+                gap: 6,
                 background: 'none',
                 border: 'none',
-                cursor: 'pointer',
-                color: 'var(--text-main)',
-                fontSize: '0.86rem',
+                color: 'var(--ink-on-ivory-muted)',
+                fontSize: 12,
                 fontWeight: 600,
+                cursor: 'pointer',
+                padding: 0,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Settings2 size={16} color="var(--accent-cyan)" />
-                <span>Parámetros de Forge SD (Illustrious-XL / Variantes / ADetailer)</span>
-              </div>
-              {showAdvancedForge ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              {showAdvancedForge ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              <span>Ajustes avanzados de Forge SD</span>
             </button>
 
             {showAdvancedForge && (
-              <div style={{ padding: '0 16px 16px 16px', display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 14 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 10 }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: 4 }}>
-                    Imágenes por carta ({imagesPerCard})
-                  </label>
-                  <select
-                    value={imagesPerCard}
-                    onChange={(e) => setImagesPerCard(parseInt(e.target.value, 10))}
-                    style={{ width: '100%', padding: '6px 10px', background: 'var(--bg-app)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', color: '#fff', fontSize: '0.85rem' }}
-                  >
-                    <option value={1}>1 imagen (Rápido)</option>
-                    <option value={2}>2 variantes / carta</option>
-                    <option value={3}>3 variantes / carta</option>
-                    <option value={4}>4 variantes / carta</option>
-                  </select>
+                  <label style={{ display: 'block', fontSize: 11, color: 'var(--ink-on-ivory-muted)', marginBottom: 4 }}>Steps</label>
+                  <input type="number" value={steps} onChange={(e) => setSteps(parseInt(e.target.value, 10) || 28)} className="input-ivory" />
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: 4 }}>
-                    Steps ({steps})
-                  </label>
-                  <input
-                    type="number"
-                    min={15}
-                    max={60}
-                    value={steps}
-                    onChange={(e) => setSteps(parseInt(e.target.value, 10))}
-                    style={{ width: '100%', padding: '6px 10px', background: 'var(--bg-app)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)' }}
-                  />
+                  <label style={{ display: 'block', fontSize: 11, color: 'var(--ink-on-ivory-muted)', marginBottom: 4 }}>CFG Scale</label>
+                  <input type="number" step="0.5" value={cfgScale} onChange={(e) => setCfgScale(parseFloat(e.target.value) || 6)} className="input-ivory" />
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: 4 }}>
-                    CFG Scale ({cfgScale})
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min={1}
-                    max={15}
-                    value={cfgScale}
-                    onChange={(e) => setCfgScale(parseFloat(e.target.value))}
-                    style={{ width: '100%', padding: '6px 10px', background: 'var(--bg-app)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)' }}
-                  />
+                  <label style={{ display: 'block', fontSize: 11, color: 'var(--ink-on-ivory-muted)', marginBottom: 4 }}>Sampler</label>
+                  <input type="text" value={samplerName} onChange={(e) => setSamplerName(e.target.value)} className="input-ivory" />
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: 4 }}>
-                    Sampler
-                  </label>
-                  <input
-                    type="text"
-                    value={samplerName}
-                    onChange={(e) => setSamplerName(e.target.value)}
-                    style={{ width: '100%', padding: '6px 10px', background: 'var(--bg-app)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)' }}
-                  />
+                  <label style={{ display: 'block', fontSize: 11, color: 'var(--ink-on-ivory-muted)', marginBottom: 4 }}>Resolución</label>
+                  <input type="text" value={`${width} × ${height}`} readOnly className="input-ivory" />
                 </div>
-                <div style={{ gridColumn: 'span 4' }}>
-                  <label style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: 4 }}>
-                    Negative Prompt
-                  </label>
-                  <input
-                    type="text"
-                    value={negativePrompt}
-                    onChange={(e) => setNegativePrompt(e.target.value)}
-                    style={{ width: '100%', padding: '6px 10px', background: 'var(--bg-app)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', fontSize: '0.8rem' }}
-                  />
-                </div>
-                <div style={{ gridColumn: 'span 4', display: 'flex', gap: 20 }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.82rem', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={adetailerFace}
-                      onChange={(e) => setAdetailerFace(e.target.checked)}
-                    />
-                    <span>ADetailer Rostro (face_yolov8n.pt)</span>
-                  </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.82rem', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={adetailerHand}
-                      onChange={(e) => setAdetailerHand(e.target.checked)}
-                    />
-                    <span>ADetailer Manos (hand_yolov8n.pt)</span>
-                  </label>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label style={{ display: 'block', fontSize: 11, color: 'var(--ink-on-ivory-muted)', marginBottom: 4 }}>Negative Prompt</label>
+                  <input type="text" value={negativePrompt} onChange={(e) => setNegativePrompt(e.target.value)} className="input-ivory" />
                 </div>
               </div>
             )}
           </div>
 
-          {/* Footer Actions */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 12, marginTop: 8 }}>
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={loading}
-              className="btn btn-secondary"
-            >
+          <div style={{ marginTop: 'auto', display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10, paddingTop: 12 }}>
+            <button type="button" onClick={onClose} className="btn btn-ivory-outline">
               Cancelar
             </button>
             <button
               type="submit"
-              disabled={loading}
-              className="btn btn-primary"
+              disabled={loading || !name.trim() || !vlmMasterPrompt.trim()}
+              className="btn btn-accent"
             >
-              {loading ? (
-                <>
-                  <Sparkles size={16} className="spin" />
-                  <span>Parseando y consultando Scryfall...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles size={16} />
-                  <span>Crear Mazo e Importar ({lineCount} cartas)</span>
-                </>
-              )}
+              {loading ? 'Importando...' : 'Crear Mazo'}
             </button>
           </div>
-        </form>
-      </div>
+        </section>
+      </form>
 
-      {/* PNG Metadata Extractor Modal */}
       <PngMetadataModal
         isOpen={isPngModalOpen}
         onClose={() => setIsPngModalOpen(false)}

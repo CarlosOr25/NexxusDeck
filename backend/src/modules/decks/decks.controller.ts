@@ -2,9 +2,11 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Delete,
   Param,
   Body,
+  Query,
   ParseUUIDPipe,
   HttpCode,
   HttpStatus,
@@ -13,10 +15,21 @@ import { DecksService } from './decks.service';
 import { CreateDeckDto } from './dto/create-deck.dto';
 import { GeneratePromptsDto } from './dto/generate-prompts.dto';
 import { RenderCardsDto } from './dto/render-cards.dto';
+import { UpdateDeckConfigDto } from './dto/update-deck-config.dto';
 
 @Controller('decks')
 export class DecksController {
   constructor(private readonly decksService: DecksService) {}
+
+  /**
+   * POST /api/v1/decks/import-moxfield
+   * Consulta la API de Moxfield y devuelve la lista de cartas, comandante y tokens con scryfall_ids exactos.
+   */
+  @Post('import-moxfield')
+  @HttpCode(HttpStatus.OK)
+  importMoxfield(@Body() dto: { url: string }) {
+  return this.decksService.importMoxfield(dto.url);
+  }
 
   /**
    * POST /api/v1/decks
@@ -49,8 +62,8 @@ export class DecksController {
 
   /**
    * POST /api/v1/decks/:id/generate-prompts
-   * Dispara la generación de prompts Danbooru con Gemini.
-   * Acepta un body opcional: { "cardIds": ["uuid1", "uuid2"] }
+   * Dispara la generación de prompts Danbooru con Gemini en segundo plano.
+   * Acepta body opcional: { "cardIds": ["uuid1", "uuid2"], "autoRender": true }
    * Si no se envían cardIds, procesa todas las pendientes del mazo.
    */
   @Post(':id/generate-prompts')
@@ -59,7 +72,7 @@ export class DecksController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto?: GeneratePromptsDto,
   ) {
-    return this.decksService.generatePrompts(id, dto?.cardIds);
+    return this.decksService.generatePrompts(id, dto?.cardIds, dto?.autoRender);
   }
 
   /**
@@ -90,11 +103,11 @@ export class DecksController {
    * PATCH /api/v1/decks/:id/config
    * Actualiza la configuración de Forge SD o VLM del mazo.
    */
-  @Post(':id/config')
+  @Patch(':id/config')
   @HttpCode(HttpStatus.OK)
   updateConfig(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: { forgeConfig?: any; vlmMasterPrompt?: string; vlmModel?: any; name?: string },
+    @Body() dto: UpdateDeckConfigDto,
   ) {
     return this.decksService.updateConfig(id, dto);
   }
@@ -149,6 +162,47 @@ export class DecksController {
   }
 
   /**
+   * POST /api/v1/decks/cards/:cardId/directive
+   * Actualiza la indicación personalizada para Gemini de una carta.
+   */
+  @Post('cards/:cardId/directive')
+  @HttpCode(HttpStatus.OK)
+  updateCardDirective(
+    @Param('cardId', ParseUUIDPipe) cardId: string,
+    @Body() dto: { customDirective: string },
+  ) {
+    return this.decksService.updateCardDirective(cardId, dto.customDirective);
+  }
+
+  /**
+   * POST /api/v1/decks/:id/add-tokens
+   * Añade una lista personalizada de tokens a un mazo existente.
+   */
+  @Post(':id/add-tokens')
+  @HttpCode(HttpStatus.OK)
+  addTokens(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: { tokensList: string },
+  ) {
+    return this.decksService.addTokensToDeck(id, dto.tokensList);
+  }
+
+  /**
+   * POST /api/v1/decks/:id/cancel?scope=all|prompts|render
+   * Detiene y cancela procesos activos del mazo (Gemini, Forge, o ambos).
+   */
+  @Post(':id/cancel')
+  @HttpCode(HttpStatus.OK)
+  cancelDeck(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('scope') scope?: string,
+  ) {
+    const validScope =
+      scope === 'prompts' || scope === 'render' ? scope : 'all';
+    return this.decksService.cancelDeck(id, validScope);
+  }
+
+  /**
    * POST /api/v1/decks/:id/cards/:cardId/cancel
    * Cancela el procesamiento de una carta (VLM prompting o Forge render),
    * devuelviéndola al estado PENDING.
@@ -160,6 +214,62 @@ export class DecksController {
     @Param('cardId', ParseUUIDPipe) cardId: string,
   ) {
     return this.decksService.cancelCard(id, cardId);
+  }
+
+  /**
+   * DELETE /api/v1/decks/generations/:generationId
+   * Borra una variante o render individual.
+   */
+  @Delete('generations/:generationId')
+  @HttpCode(HttpStatus.OK)
+  deleteGeneration(@Param('generationId', ParseUUIDPipe) generationId: string) {
+    return this.decksService.deleteGeneration(generationId);
+  }
+
+  /**
+   * DELETE /api/v1/decks/cards/:cardId/renders
+   * Borra todos los renders de una carta conservando el prompt.
+   */
+  @Delete('cards/:cardId/renders')
+  @HttpCode(HttpStatus.OK)
+  clearCardRenders(@Param('cardId', ParseUUIDPipe) cardId: string) {
+    return this.decksService.clearCardRenders(cardId);
+  }
+
+  /**
+   * POST /api/v1/decks/:id/clear-renders
+   * Borra todos los renders de varias cartas o del mazo completo.
+   */
+  @Post(':id/clear-renders')
+  @HttpCode(HttpStatus.OK)
+  clearDeckRenders(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body?: { cardIds?: string[] },
+  ) {
+    return this.decksService.clearDeckRenders(id, body?.cardIds);
+  }
+
+  /**
+   * DELETE /api/v1/decks/cards/:cardId/prompts
+   * Borra el prompt y generaciones de una carta (vuelve a PENDING).
+   */
+  @Delete('cards/:cardId/prompts')
+  @HttpCode(HttpStatus.OK)
+  clearCardPrompts(@Param('cardId', ParseUUIDPipe) cardId: string) {
+    return this.decksService.clearCardPrompts(cardId);
+  }
+
+  /**
+   * POST /api/v1/decks/:id/clear-prompts
+   * Borra los prompts de varias cartas o del mazo completo (vuelve a PENDING).
+   */
+  @Post(':id/clear-prompts')
+  @HttpCode(HttpStatus.OK)
+  clearDeckPrompts(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body?: { cardIds?: string[] },
+  ) {
+    return this.decksService.clearDeckPrompts(id, body?.cardIds);
   }
 
   /**

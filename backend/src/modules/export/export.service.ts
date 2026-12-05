@@ -1,15 +1,27 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../database/prisma.service';
+import { DeckStatus } from '@prisma/client';
 import * as fs from 'fs';
 import * as path from 'path';
-import archiver from 'archiver';
+import { ZipArchive } from 'archiver';
 import { Response } from 'express';
 
 @Injectable()
 export class ExportService {
   private readonly logger = new Logger(ExportService.name);
+  private readonly rootStorage: string;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly config: ConfigService,
+  ) {
+    // Centralizar la ruta de storage en un solo lugar, igual que en DecksService
+    const rawPath = this.config.get<string>('STORAGE_PATH') ?? './storage';
+    this.rootStorage = path.isAbsolute(rawPath)
+      ? rawPath
+      : path.resolve(process.cwd(), '..', rawPath.replace(/^\.[\\/\\]/, ''));
+  }
 
   /**
    * Sanitiza un nombre para que sea seguro en cualquier sistema de archivos (Windows, Linux, macOS).
@@ -22,8 +34,60 @@ export class ExportService {
   }
 
   /**
-   * Exporta las cartas del mazo a una carpeta local en /storage/exports/{deck_name}/
-   * Nomenclatura solicitada por el usuario: Solo el nombre de la carta (sin prefijo 001 -).
+   * Determina el nombre de la subcarpeta en inglés según el tipo de carta.
+   */
+  private getCardTypeFolder(card: {
+    isCommander?: boolean | null;
+    isToken?: boolean | null;
+    cardType: string;
+    typeLine: string;
+  }): string {
+    if (card.isCommander) return 'Commander';
+    if (card.isToken || card.cardType === 'TOKEN' || (card.typeLine || '').toLowerCase().includes('token')) {
+      return 'Tokens';
+    }
+
+    const t = (card.typeLine || '').toLowerCase();
+    const ct = card.cardType;
+
+    // Criaturas (incluyendo Artifact Creature o Enchantment Creature)
+    if (ct === 'CREATURE' || t.includes('creature')) return 'Creatures';
+    if (t.includes('instant')) return 'Instants';
+    if (t.includes('sorcery')) return 'Sorceries';
+    if (ct === 'PLANESWALKER' || t.includes('planeswalker')) return 'Planeswalkers';
+    if (ct === 'ARTIFACT' || t.includes('artifact')) return 'Artifacts';
+    if (ct === 'ENCHANTMENT' || t.includes('enchantment')) return 'Enchantments';
+    if (ct === 'BATTLE' || t.includes('battle')) return 'Battles';
+    if (ct === 'LAND' || ct === 'BASIC_LAND' || t.includes('land')) return 'Lands';
+
+    return 'Spells';
+  }
+
+  /**
+   * Construye el nombre limpio de exportación para una carta, incluyendo sufijo DFC si aplica.
+   * Devuelve `{ folderName, safeCardName }`.
+   */
+  private buildCardExportName(card: {
+    name: string;
+    oracleName?: string | null;
+    isDfc?: boolean | null;
+    dfcFace?: string | null;
+    isCommander?: boolean | null;
+    isToken?: boolean | null;
+    cardType: string;
+    typeLine: string;
+  }): { folderName: string; safeCardName: string } {
+    const folderName = this.getCardTypeFolder(card);
+    let baseName = card.oracleName || card.name;
+    if (card.isDfc && card.dfcFace && card.dfcFace !== 'NONE') {
+      baseName = `${baseName} [${card.dfcFace}]`;
+    }
+    return { folderName, safeCardName: this.sanitizeFilename(baseName) };
+  }
+
+  /**
+   * Exporta las cartas del mazo a carpetas locales separadas por tipo de carta en inglés:
+   * /storage/exports/{deck_name}/{CardType}/{card_name}.png
    */
   async exportDeck(deckId: string) {
     const deck = await this.prisma.deck.findUnique({
@@ -47,11 +111,10 @@ export class ExportService {
     }
 
     const safeDeckName = this.sanitizeFilename(deck.name);
-    const rootStorage = path.join(process.cwd(), '..', 'storage');
-    const exportDir = path.join(rootStorage, 'exports', safeDeckName);
+    const exportBaseDir = path.join(this.rootStorage, 'exports', safeDeckName);
 
-    if (!fs.existsSync(exportDir)) {
-      fs.mkdirSync(exportDir, { recursive: true });
+    if (!fs.existsSync(exportBaseDir)) {
+      fs.mkdirSync(exportBaseDir, { recursive: true });
     }
 
     let exportedCount = 0;
@@ -65,53 +128,52 @@ export class ExportService {
       }
 
       // Resolver ruta absoluta del archivo de render
-      // imagePath es ej. "/storage/renders/{deckId}/{filename}.png"
       const relativePath = selectedGen.imagePath.replace(/^\/storage\//, '');
-      const sourcePath = path.join(rootStorage, relativePath);
+      const sourcePath = path.join(this.rootStorage, relativePath);
 
       if (!fs.existsSync(sourcePath)) {
         this.logger.warn(`Source render file not found: ${sourcePath}`);
         continue;
       }
 
-      // Nombre de exportación limpio: solo el nombre de la carta
-      let baseName = card.oracleName || card.name;
-      if (card.isDfc && card.dfcFace !== 'NONE') {
-        baseName = `${baseName} [${card.dfcFace}]`;
+      const { folderName, safeCardName } = this.buildCardExportName(card);
+      const targetFolderDir = path.join(exportBaseDir, folderName);
+      if (!fs.existsSync(targetFolderDir)) {
+        fs.mkdirSync(targetFolderDir, { recursive: true });
       }
-      const safeCardName = this.sanitizeFilename(baseName);
 
-      // Si hay cartas repetidas (ej. 5 Mountain), numerar las siguientes
-      const count = (usedFileNames.get(safeCardName) || 0) + 1;
-      usedFileNames.set(safeCardName, count);
+      // Si hay cartas repetidas (ej. 5 Mountain), numerar dentro de su carpeta
+      const fileKey = `${folderName}/${safeCardName}`;
+      const count = (usedFileNames.get(fileKey) || 0) + 1;
+      usedFileNames.set(fileKey, count);
 
       const targetFileName = count === 1 ? `${safeCardName}.png` : `${safeCardName} (${count}).png`;
-      const targetPath = path.join(exportDir, targetFileName);
+      const targetPath = path.join(targetFolderDir, targetFileName);
 
       fs.copyFileSync(sourcePath, targetPath);
       exportedCount++;
-      exportedFiles.push({ cardName: card.name, exportedFile: targetFileName });
+      exportedFiles.push({ cardName: card.name, exportedFile: `${folderName}/${targetFileName}` });
     }
 
     await this.prisma.deck.update({
       where: { id: deck.id },
-      data: { status: 'EXPORTED' },
+      data: { status: DeckStatus.EXPORTED },
     });
 
     this.logger.log(
-      `Deck "${deck.name}" exported: ${exportedCount} cards copied to ${exportDir}`,
+      `Deck "${deck.name}" exported: ${exportedCount} cards organized into type folders in ${exportBaseDir}`,
     );
 
     return {
-      message: `Mazo "${deck.name}" exportado con éxito`,
+      message: `Mazo "${deck.name}" exportado con éxito y organizado por tipos.`,
       exportedCount,
-      exportPath: exportDir,
+      exportPath: exportBaseDir,
       files: exportedFiles,
     };
   }
 
   /**
-   * Genera y transmite un archivo ZIP con todos los renders seleccionados del mazo.
+   * Genera y transmite un archivo ZIP con todos los renders organizados en subcarpetas por tipo.
    */
   async streamDeckZip(deckId: string, res: Response): Promise<void> {
     const deck = await this.prisma.deck.findUnique({
@@ -135,7 +197,6 @@ export class ExportService {
     }
 
     const safeDeckName = this.sanitizeFilename(deck.name);
-    const rootStorage = path.join(process.cwd(), '..', 'storage');
 
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader(
@@ -143,11 +204,9 @@ export class ExportService {
       `attachment; filename="${safeDeckName}.zip"`,
     );
 
-    const archive = typeof (archiver as any) === 'function'
-      ? (archiver as any)('zip', { zlib: { level: 9 } })
-      : new (archiver as any).ZipArchive({ zlib: { level: 9 } });
+    const archive = new ZipArchive({ zlib: { level: 9 } });
 
-    archive.on('error', (err: any) => {
+    archive.on('error', (err: Error) => {
       this.logger.error(`Error generating ZIP for deck "${deck.name}": ${err.message}`);
       res.status(500).send({ error: 'Error generating ZIP' });
     });
@@ -161,20 +220,17 @@ export class ExportService {
       if (!selectedGen || !selectedGen.imagePath) continue;
 
       const relativePath = selectedGen.imagePath.replace(/^\/storage\//, '');
-      const sourcePath = path.join(rootStorage, relativePath);
+      const sourcePath = path.join(this.rootStorage, relativePath);
 
       if (fs.existsSync(sourcePath)) {
-        let baseName = card.oracleName || card.name;
-        if (card.isDfc && card.dfcFace !== 'NONE') {
-          baseName = `${baseName} [${card.dfcFace}]`;
-        }
-        const safeCardName = this.sanitizeFilename(baseName);
+        const { folderName, safeCardName } = this.buildCardExportName(card);
 
-        const count = (zipUsedFileNames.get(safeCardName) || 0) + 1;
-        zipUsedFileNames.set(safeCardName, count);
+        const fileKey = `${folderName}/${safeCardName}`;
+        const count = (zipUsedFileNames.get(fileKey) || 0) + 1;
+        zipUsedFileNames.set(fileKey, count);
 
         const targetFileName = count === 1 ? `${safeCardName}.png` : `${safeCardName} (${count}).png`;
-        archive.file(sourcePath, { name: targetFileName });
+        archive.file(sourcePath, { name: `${folderName}/${targetFileName}` });
       }
     }
 

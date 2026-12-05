@@ -34,6 +34,11 @@ export const App: React.FC = () => {
   const [isCreatorOpen, setIsCreatorOpen] = useState(false);
   const [selectedCardForModal, setSelectedCardForModal] = useState<Card | null>(null);
   const selectedCardIdRef = useRef<string | null>(null);
+  const prevQueueRunningRef = useRef<{ deckId: string | null; prompt: boolean; render: boolean }>({
+    deckId: null,
+    prompt: false,
+    render: false,
+  });
 
   // Estado del modal de confirmación de borrado
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: string } | null>(null);
@@ -79,8 +84,58 @@ export const App: React.FC = () => {
       loadActiveDeck(activeDeckId);
     } else {
       setActiveDeck(null);
+      prevQueueRunningRef.current = { deckId: null, prompt: false, render: false };
     }
   }, [activeDeckId]);
+
+  // Detectar finalización de colas en segundo plano para mostrar toasts de resumen
+  useEffect(() => {
+    if (!activeDeck?.queueState) return;
+    const prev = prevQueueRunningRef.current;
+    const currPrompt = activeDeck.queueState.promptQueue.running;
+    const currRender = activeDeck.queueState.renderQueue.running;
+
+    if (prev.deckId === activeDeck.id) {
+      if (prev.prompt && !currPrompt) {
+        const pq = activeDeck.queueState.promptQueue;
+        if (pq.quotaExceeded) {
+          toast.showWarning(
+            '⚠️ Límite de Gemini alcanzado',
+            `Se agotaron los tokens para ${pq.quotaExceeded.model}. Puedes cambiar de modelo para continuar.`,
+          );
+        } else if (pq.failed > 0) {
+          toast.showWarning(
+            'Prompts completados con avisos',
+            `${pq.processed} exitosas, ${pq.failed} fallidas.`,
+          );
+        } else if (pq.processed > 0) {
+          toast.showSuccess('Prompts completados', `${pq.processed} carta(s) procesadas con Gemini.`);
+        }
+      }
+
+      if (prev.render && !currRender) {
+        const rq = activeDeck.queueState.renderQueue;
+        if (rq.failed > 0) {
+          toast.showWarning(
+            'Renderizado finalizado con avisos',
+            `${rq.rendered} renderizadas, ${rq.failed} fallidas.`,
+          );
+        } else if (rq.rendered > 0) {
+          toast.showSuccess('Renderizado completado', `${rq.rendered} carta(s) renderizadas en Forge SD.`);
+        }
+      }
+    }
+
+    prevQueueRunningRef.current = {
+      deckId: activeDeck.id,
+      prompt: currPrompt,
+      render: currRender,
+    };
+  }, [
+    activeDeck?.id,
+    activeDeck?.queueState?.promptQueue.running,
+    activeDeck?.queueState?.renderQueue.running,
+  ]);
 
   // ── Actions ───────────────────────────────────────────────────────────────
   const handleCreateDeck = async (payload: CreateDeckPayload) => {
@@ -114,20 +169,31 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleGeneratePrompts = async (cardIds?: string[]) => {
+  const handleGeneratePrompts = async (cardIds?: string[], autoRender = false) => {
     if (!activeDeckId) return;
     try {
-      const result = await api.generatePrompts(activeDeckId, cardIds);
+      const result = await api.generatePrompts(activeDeckId, cardIds, autoRender);
       await loadActiveDeck(activeDeckId);
-      const r = result as { processed?: number; failed?: number };
-      if (r?.failed && r.failed > 0) {
+      if (result.quotaExceeded) {
         toast.showWarning(
-          'Prompts generados con avisos',
-          `${r.processed ?? 0} exitosas, ${r.failed} fallidas. Revisa la consola o Gemini API.`,
+          '⚠️ Límite de Gemini alcanzado',
+          `Se agotaron los tokens para ${result.currentModel || 'este modelo'}. Puedes cambiar de modelo para continuar.`,
+        );
+        return result;
+      }
+      if (result.started) {
+        const extra =
+          result.prePromptedQueued && result.prePromptedQueued > 0
+            ? ` + ${result.prePromptedQueued} listas enviadas a Forge.`
+            : '';
+        toast.showInfo(
+          autoRender ? 'Pipeline iniciado' : 'Cola de prompts iniciada',
+          `${result.queuedCount ?? 0} carta(s) encoladas en Gemini.${extra}`,
         );
       } else {
-        toast.showSuccess('Prompts generados', `${r.processed ?? 0} carta(s) procesadas con Gemini.`);
+        toast.showInfo('Cola de prompts', result.message || 'No hay cartas pendientes para procesar.');
       }
+      return result;
     } catch (err) {
       toast.showError('Error al generar prompts', extractErrorMessage(err));
       throw err;
@@ -139,7 +205,7 @@ export const App: React.FC = () => {
     try {
       await api.generatePrompts(activeDeckId, [cardId]);
       await loadActiveDeck(activeDeckId);
-      toast.showSuccess('Prompt generado', 'El prompt Danbooru fue generado con Gemini.');
+      toast.showInfo('Prompt encolado', 'La carta fue añadida a la cola de Gemini.');
     } catch (err) {
       toast.showError('Error al generar el prompt', extractErrorMessage(err));
       throw err;
@@ -151,7 +217,10 @@ export const App: React.FC = () => {
     try {
       const res = await api.renderCards(activeDeckId, cardIds);
       await loadActiveDeck(activeDeckId);
-      toast.showSuccess('Renderizado completado', `${res.rendered} carta(s) renderizadas en Forge SD.`);
+      toast.showInfo(
+        'Cola de renderizado iniciada',
+        `${res.queuedCount ?? 0} carta(s) añadidas a Forge SD.`,
+      );
     } catch (err) {
       const msg = extractErrorMessage(err);
       const isForgeDown =
@@ -200,6 +269,17 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleCancelDeck = async (scope: 'all' | 'prompts' | 'render' = 'all') => {
+    if (!activeDeckId) return;
+    try {
+      const res = await api.cancelDeck(activeDeckId, scope);
+      await loadActiveDeck(activeDeckId);
+      toast.showInfo('Cola detenida', res.message || 'El proceso ha sido cancelado con éxito.');
+    } catch (err) {
+      toast.showError('Error al cancelar el mazo', extractErrorMessage(err));
+    }
+  };
+
   const handleCancelCard = async (cardId: string) => {
     if (!activeDeckId) return;
     try {
@@ -236,11 +316,81 @@ export const App: React.FC = () => {
   const handleSavePrompt = async (cardId: string, prompt: string) => {
     try {
       await api.updateCardPrompt(cardId, prompt);
-      if (activeDeckId) await loadActiveDeck(activeDeckId);
-      toast.showSuccess('Prompt guardado', 'Los cambios en el prompt Danbooru fueron actualizados correctamente.');
+      if (activeDeckId) {
+        await loadActiveDeck(activeDeckId);
+      }
+      toast.showSuccess('Prompt guardado', 'El prompt Danbooru fue actualizado.');
     } catch (err) {
-      toast.showError('Error al guardar el prompt', extractErrorMessage(err));
+      toast.showError('Error al guardar prompt', extractErrorMessage(err));
       throw err;
+    }
+  };
+
+  const handleSaveDirective = async (cardId: string, customDirective: string) => {
+    try {
+      await api.updateCardDirective(cardId, customDirective);
+      if (activeDeckId) {
+        await loadActiveDeck(activeDeckId);
+      }
+      toast.showSuccess('Indicación guardada', 'La indicación personalizada se enviará a Gemini.');
+    } catch (err) {
+      toast.showError('Error al guardar indicación', extractErrorMessage(err));
+      throw err;
+    }
+  };
+
+  const handleDeleteGeneration = async (generationId: string) => {
+    if (!activeDeckId) return;
+    try {
+      await api.deleteGeneration(generationId);
+      await loadActiveDeck(activeDeckId);
+      toast.showSuccess('Variante eliminada', 'La imagen fue borrada de disco y de la base de datos.');
+    } catch (err) {
+      toast.showError('Error al eliminar variante', extractErrorMessage(err));
+    }
+  };
+
+  const handleClearCardRenders = async (cardId: string) => {
+    if (!activeDeckId) return;
+    try {
+      await api.clearCardRenders(cardId);
+      await loadActiveDeck(activeDeckId);
+      toast.showSuccess('Renderizados eliminados', 'Las imágenes de la carta fueron borradas.');
+    } catch (err) {
+      toast.showError('Error al eliminar renders', extractErrorMessage(err));
+    }
+  };
+
+  const handleClearDeckRenders = async (cardIds?: string[]) => {
+    if (!activeDeckId) return;
+    try {
+      const res = await api.clearDeckRenders(activeDeckId, cardIds);
+      await loadActiveDeck(activeDeckId);
+      toast.showSuccess('Renders eliminados', `${res.clearedCount} carta(s) limpiadas de imágenes.`);
+    } catch (err) {
+      toast.showError('Error al limpiar renders', extractErrorMessage(err));
+    }
+  };
+
+  const handleClearCardPrompts = async (cardId: string) => {
+    if (!activeDeckId) return;
+    try {
+      await api.clearCardPrompts(cardId);
+      await loadActiveDeck(activeDeckId);
+      toast.showSuccess('Prompt eliminado', 'La carta fue restablecida al estado pendiente.');
+    } catch (err) {
+      toast.showError('Error al eliminar prompt', extractErrorMessage(err));
+    }
+  };
+
+  const handleClearDeckPrompts = async (cardIds?: string[]) => {
+    if (!activeDeckId) return;
+    try {
+      const res = await api.clearDeckPrompts(activeDeckId, cardIds);
+      await loadActiveDeck(activeDeckId);
+      toast.showSuccess('Prompts eliminados', `${res.clearedCount} carta(s) restablecidas a pendientes.`);
+    } catch (err) {
+      toast.showError('Error al limpiar prompts', extractErrorMessage(err));
     }
   };
 
@@ -266,17 +416,18 @@ export const App: React.FC = () => {
   const deckToDelete = deleteConfirm ? decks.find((d) => d.id === deleteConfirm.id) : null;
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-      {/* Top Navigation */}
+    <div className="app-shell">
+      {/* Slim Atelier Rail */}
       <Navbar
         currentView={activeDeckId ? 'detail' : 'decks'}
         activeDeckName={activeDeck?.name}
+        activeModel={activeDeck?.vlmModel}
         onNavigateHome={() => setActiveDeckId(null)}
         onOpenNewDeckModal={() => setIsCreatorOpen(true)}
       />
 
       {/* Main Content */}
-      <main style={{ flex: 1 }}>
+      <main className="atelier-main">
         {activeDeckId && activeDeck ? (
           <DeckDetailView
             deck={activeDeck}
@@ -292,6 +443,11 @@ export const App: React.FC = () => {
             onApproveCard={handleApproveCard}
             onRejectCard={handleRejectCard}
             onCancelCard={handleCancelCard}
+            onCancelDeck={handleCancelDeck}
+            onClearCardRenders={handleClearCardRenders}
+            onClearDeckRenders={handleClearDeckRenders}
+            onClearCardPrompts={handleClearCardPrompts}
+            onClearDeckPrompts={handleClearDeckPrompts}
             onExportDeck={handleExportDeck}
             onUpdateConfig={handleUpdateConfig}
           />
@@ -324,7 +480,11 @@ export const App: React.FC = () => {
         onRejectCard={handleRejectCard}
         onSelectGeneration={handleSelectGeneration}
         onSavePrompt={handleSavePrompt}
+        onSaveDirective={handleSaveDirective}
         onRenderSingleCard={handleRenderSingleCard}
+        onDeleteGeneration={handleDeleteGeneration}
+        onClearCardRenders={handleClearCardRenders}
+        onClearCardPrompts={handleClearCardPrompts}
       />
 
       {/* Modal de confirmación de borrado */}

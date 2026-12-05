@@ -1,0 +1,7 @@
+-- AlterEnum
+-- Adds Gemini 4 family models (Hydrogen, Neon, Carbon, Argon) to VlmModel enum.
+
+ALTER TYPE "VlmModel" ADD VALUE IF NOT EXISTS 'GEMINI_4_HYDROGEN';
+ALTER TYPE "VlmModel" ADD VALUE IF NOT EXISTS 'GEMINI_4_NEON';
+ALTER TYPE "VlmModel" ADD VALUE IF NOT EXISTS 'GEMINI_4_CARBON';
+ALTER TYPE "VlmModel" ADD VALUE IF NOT EXISTS 'GEMINI_4_ARGON';
